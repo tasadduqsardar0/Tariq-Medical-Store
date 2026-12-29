@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Cash Register - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="cash-register" data-title="Cash Register">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Cash Register</h1><p>Open a shift, track cash in and out of the drawer, and count cash at closing.</p></div>
+    <div id="headActions"></div>
+  </div>
+  <div class="grid">
+    <div class="card kpi primary"><small id="kStatusLabel">Shift status</small><b id="kExpected">Closed</b><small id="kRegNo"></small></div>
+    <div class="card kpi"><small>Cash sales (active shift)</small><b id="kCashSales">Rs 0</b><small id="kOtherSales"></small></div>
+    <div class="card kpi"><small>Closed shifts</small><b id="kClosed">0</b></div>
+  </div>
+  <div class="two" style="margin-bottom:14px">
+    <div class="card" id="activeCard"></div>
+    <div class="card"><h2>Drawer Cash Entries (Current Shift)</h2><div id="entriesBox"></div></div>
+  </div>
+  <div class="card">
+    <h2>Shift History</h2>
+    <div class="table-wrap"><table><thead><tr><th>Shift</th><th>Opened</th><th>Closed</th><th>Opening</th><th>Expected</th><th>Counted</th><th>Difference</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/finance.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs, r2 = Finance.r2;
+  var me = await Auth.current();
+  var S = { regs: [], open: null, sum: null, users: {} };
+
+  async function load() {
+    S.regs = (await DB.all('cashRegisters')).sort(function (a, b) { return String(b.openedAt).localeCompare(String(a.openedAt)); });
+    S.open = S.regs.filter(function (r) { return r.status === 'open'; })[0] || null;
+    S.sum = S.open ? await Finance.registerSummary(S.open) : null;
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    render();
+  }
+
+  function diffChip(d) {
+    d = r2(d);
+    if (Math.abs(d) < 0.005) return '<span class="chip">Balanced</span>';
+    if (d > 0) return '<span class="chip soon">Over ' + rs(d) + '</span>';
+    return '<span class="chip low">Short ' + rs(-d) + '</span>';
+  }
+
+  function kv(label, val, bold) {
+    return '<div class="kv"><span>' + (bold ? '<b>' + label + '</b>' : label) + '</span><span>' + (bold ? '<b>' + val + '</b>' : val) + '</span></div>';
+  }
+
+  function summaryRows(sum) {
+    return kv('Opening cash', rs(sum.openingCash)) +
+      kv('+ Cash sales (' + sum.salesCount + ' bill' + (sum.salesCount === 1 ? '' : 's') + ')', rs(sum.cashSales)) +
+      kv('+ Customer cash received', rs(sum.customerCash)) +
+      kv('+ Cash added manually', rs(sum.manualIn)) +
+      kv('- Cash sale refunds', rs(sum.cashRefunds)) +
+      kv('- Cash expenses', rs(sum.cashExpenses)) +
+      kv('- Cash paid to suppliers', rs(sum.supplierCash)) +
+      kv('- Cash removed manually', rs(sum.manualOut)) +
+      kv('Expected cash in drawer', rs(sum.expectedCash), true);
+  }
+
+  function render() {
+    var closed = S.regs.filter(function (r) { return r.status === 'closed'; });
+    $('kClosed').textContent = closed.length;
+
+    if (S.open && S.sum) {
+      $('kStatusLabel').textContent = 'Expected cash in drawer';
+      $('kExpected').textContent = rs(S.sum.expectedCash);
+      $('kRegNo').textContent = S.open.regNo + ' | Opened ' + Utils.timeText(S.open.openedAt);
+      $('kCashSales').textContent = rs(S.sum.cashSales);
+      $('kOtherSales').textContent = 'Card ' + rs(S.sum.cardSales) + ' | Udhaar ' + rs(S.sum.creditSales);
+      $('headActions').innerHTML = '<button class="btn btn-outline" id="btnIn">+ Cash In</button> <button class="btn btn-outline" id="btnOut">- Cash Out</button> <button class="btn" id="btnClose">Close Register</button>';
+      $('activeCard').innerHTML = '<h2>Open Shift: ' + esc(S.open.regNo) + '</h2>' +
+        '<p class="small" style="margin:-4px 0 10px">Opened ' + Utils.dateText(S.open.openedAt) + ' at ' + Utils.timeText(S.open.openedAt) + ' by ' + esc(S.users[S.open.openedBy] || '-') +
+        (S.open.note ? ' | ' + esc(S.open.note) : '') + '</p>' + summaryRows(S.sum);
+      $('entriesBox').innerHTML = S.sum.entries.length
+        ? S.sum.entries.map(function (e) {
+            return '<div class="list-row"><div class="grow"><b>' + esc(e.reason) + '</b><small>' + Utils.timeText(e.createdAt) + ' | ' + esc(S.users[e.userId] || '-') + '</small></div>' +
+              '<b style="color:' + (e.type === 'in' ? 'var(--pd)' : 'var(--danger)') + '">' + (e.type === 'in' ? '+ ' : '- ') + rs(e.amount) + '</b></div>';
+          }).join('')
+        : '<div class="empty">No manual cash entries in this shift.</div>';
+      $('btnIn').onclick = function () { entryModal('in'); };
+      $('btnOut').onclick = function () { entryModal('out'); };
+      $('btnClose').onclick = closeModal;
+    } else {
+      $('kStatusLabel').textContent = 'Shift status';
+      $('kExpected').textContent = 'Closed';
+      $('kRegNo').textContent = 'No shift open';
+      $('kCashSales').textContent = rs(0);
+      $('kOtherSales').textContent = '';
+      $('headActions').innerHTML = '<button class="btn" id="btnOpen">+ Open Cash Register</button>';
+      $('activeCard').innerHTML = '<h2>No Shift Open</h2><p class="muted">Open the cash register at the start of the day with the starting cash in the drawer. New POS sales will link to this shift automatically.</p><button class="btn" id="btnOpen2">Open Cash Register</button>';
+      $('entriesBox').innerHTML = '<div class="empty">Open a shift to record manual cash in or cash out.</div>';
+      $('btnOpen').onclick = openModal;
+      $('btnOpen2').onclick = openModal;
+    }
+
+    $('rows').innerHTML = closed.map(function (r) {
+      return '<tr><td><b>' + esc(r.regNo) + '</b><div class="small">' + esc(S.users[r.openedBy] || '-') + '</div></td>' +
+        '<td>' + Utils.dateText(r.openedAt) + '<div class="small">' + Utils.timeText(r.openedAt) + '</div></td>' +
+        '<td>' + Utils.dateText(r.closedAt) + '<div class="small">' + Utils.timeText(r.closedAt) + '</div></td>' +
+        '<td>' + rs(r.openingCash) + '</td><td>' + rs(r.expectedCash) + '</td><td><b>' + rs(r.countedCash) + '</b></td>' +
+        '<td>' + diffChip(r.difference) + '</td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-view="' + r.id + '">View</button></td></tr>';
+    }).join('');
+    $('empty').style.display = closed.length ? 'none' : 'block';
+    $('empty').textContent = 'No closed shifts yet.';
+  }
+
+  function openModal() {
+    UI.modal({
+      title: 'Open Cash Register', submitText: 'Open Shift',
+      html: '<div class="field"><label>Opening cash in drawer (Rs) *</label><input class="input" type="number" name="openingCash" min="0" step="0.01" placeholder="e.g. 5000"></div>' +
+        '<div class="field"><label>Note (optional)</label><input class="input" name="note" maxlength="150" placeholder="e.g. Morning shift"></div>',
+      onSubmit: async function (f) {
+        var d = UI.formData(f);
+        var reg = await Finance.startShift({ openingCash: d.openingCash, note: d.note, userId: me.id });
+        UI.toast('Shift opened: ' + reg.regNo);
+        await load();
+      }
+    });
+  }
+
+  function entryModal(type) {
+    var isIn = type === 'in';
+    UI.modal({
+      title: isIn ? 'Add Cash to Drawer (Cash In)' : 'Remove Cash from Drawer (Cash Out)',
+      submitText: isIn ? 'Add Cash' : 'Remove Cash',
+      html: '<div class="field"><label>Amount (Rs) *</label><input class="input" type="number" name="amount" min="0.01" step="0.01"></div>' +
+        '<div class="field"><label>Reason *</label><input class="input" name="reason" maxlength="150" placeholder="' + (isIn ? 'e.g. Extra change brought from bank' : 'e.g. Owner cash drop / safe deposit') + '"></div>',
+      onSubmit: async function (f) {
+        var d = UI.formData(f);
+        await Finance.addCashEntry({ registerId: S.open.id, type: type, amount: d.amount, reason: d.reason, userId: me.id });
+        UI.toast(isIn ? 'Cash added to drawer' : 'Cash removed from drawer');
+        await load();
+      }
+    });
+  }
+
+  function closeModal() {
+    var exp = S.sum.expectedCash;
+    UI.modal({
+      title: 'Close Shift ' + S.open.regNo, submitText: 'Close Register',
+      html: '<p>Expected cash in drawer: <b>' + rs(exp) + '</b></p>' +
+        '<div class="field"><label>Actual cash counted (Rs) *</label><input class="input" type="number" name="countedCash" min="0" step="0.01" value="' + exp + '"></div>' +
+        '<div class="kv" style="margin-bottom:10px"><span>Difference</span><b id="closeDiff">' + rs(0) + '</b></div>' +
+        '<div class="field"><label>Closing note (optional)</label><input class="input" name="note" maxlength="150" placeholder="Reason if short or over"></div>',
+      onOpen: function (f) {
+        f.elements['countedCash'].oninput = function () {
+          var v = Number(this.value) || 0, d = r2(v - exp), el = f.querySelector('#closeDiff');
+          el.textContent = (d === 0 ? 'Rs 0 (Balanced)' : (d > 0 ? '+ ' + rs(d) + ' (Over)' : '- ' + rs(-d) + ' (Short)'));
+          el.style.color = d === 0 ? 'var(--pd)' : d > 0 ? '#a96d08' : 'var(--danger)';
+        };
+      },
+      onSubmit: async function (f) {
+        var d = UI.formData(f);
+        await Finance.closeShift({ registerId: S.open.id, countedCash: d.countedCash, note: d.note, userId: me.id });
+        UI.toast('Register closed');
+        await load();
+      }
+    });
+  }
+
+  async function viewShift(r) {
+    var sum = await Finance.registerSummary(r);
+    var h = kv('Opened', Utils.dateText(r.openedAt) + ' ' + Utils.timeText(r.openedAt) + ' (' + esc(S.users[r.openedBy] || '-') + ')') +
+      kv('Closed', Utils.dateText(r.closedAt) + ' ' + Utils.timeText(r.closedAt) + ' (' + esc(S.users[r.closedBy] || '-') + ')') +
+      (r.note ? kv('Opening note', esc(r.note)) : '') +
+      (r.closingNote ? kv('Closing note', esc(r.closingNote)) : '') +
+      '<h3>Cash Drawer Breakdown</h3>' + summaryRows(sum) +
+      kv('Counted cash', rs(r.countedCash), true) +
+      kv('Difference', diffChip(r.difference)) +
+      '<h3>Non-cash Sales in Shift</h3>' +
+      kv('Card sales', rs(sum.cardSales)) + kv('Udhaar (credit) sales', rs(sum.creditSales));
+    UI.modal({
+      title: 'Shift ' + r.regNo, html: h,
+      extra: [{ text: 'Print Report', onClick: function () { printShift(r, sum); } }]
+    });
+  }
+
+  function printShift(r, sum) {
+    function tr(k, v, cls) { return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + k + '</td><td class="r">' + v + '</td></tr>'; }
+    Finance.printDoc('Shift ' + r.regNo,
+      '<h2>Cash Register Report: ' + esc(r.regNo) + '</h2>' +
+      '<p><b>Opened:</b> ' + Utils.dateText(r.openedAt) + ' ' + Utils.timeText(r.openedAt) + ' by ' + esc(S.users[r.openedBy] || '-') + '</p>' +
+      '<p><b>Closed:</b> ' + Utils.dateText(r.closedAt) + ' ' + Utils.timeText(r.closedAt) + ' by ' + esc(S.users[r.closedBy] || '-') + '</p>' +
+      '<table><tbody>' +
+      tr('Opening cash', rs(sum.openingCash)) +
+      tr('+ Cash sales (' + sum.salesCount + ' bills)', rs(sum.cashSales)) +
+      tr('+ Customer cash received', rs(sum.customerCash)) +
+      tr('+ Cash added manually', rs(sum.manualIn)) +
+      tr('- Cash sale refunds', rs(sum.cashRefunds)) +
+      tr('- Cash expenses', rs(sum.cashExpenses)) +
+      tr('- Cash paid to suppliers', rs(sum.supplierCash)) +
+      tr('- Cash removed manually', rs(sum.manualOut)) +
+      tr('Expected cash', rs(r.expectedCash), 'tot') +
+      tr('Counted cash', rs(r.countedCash), 'tot') +
+      tr('Difference', (r.difference >= 0 ? '+ ' : '- ') + rs(Math.abs(r.difference))) +
+      '</tbody></table>' +
+      '<p style="margin-top:12px"><b>Card sales:</b> ' + rs(sum.cardSales) + ' | <b>Udhaar sales:</b> ' + rs(sum.creditSales) + '</p>');
+  }
+
+  $('rows').onclick = function (e) {
+    var btn = e.target.closest('[data-view]'); if (!btn) return;
+    var r = S.regs.filter(function (x) { return x.id === btn.dataset.view; })[0];
+    if (r) viewShift(r);
+  };
+
+  await load();
+})();
+</script>
+</body></html>

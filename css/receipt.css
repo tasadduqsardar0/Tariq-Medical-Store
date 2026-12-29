@@ -1,0 +1,28 @@
+/* 80 mm receipt: preview on screen and print on thermal paper */
+.receipt{width:72mm;max-width:100%;margin:0 auto;font:9pt/1.35 Arial,Helvetica,sans-serif;color:#000;background:#fff;padding:2mm 0}
+.receipt h3{font-size:12.5pt;text-align:center;margin:0 0 1mm}
+.receipt .c{text-align:center}
+.receipt hr{border:0;border-top:1px dashed #000;margin:2mm 0}
+.receipt table{width:100%;min-width:0;border-collapse:collapse}
+.receipt td{padding:.4mm 0;vertical-align:top;border:0;font-size:9pt}
+.receipt td.r{text-align:right;white-space:nowrap;padding-left:2mm}
+/* items table: # | Item | Qty | Price | Amount */
+.receipt table.items{table-layout:fixed}
+.receipt table.items .c-no{width:5mm}
+.receipt table.items .c-qty{width:14mm}
+.receipt table.items .c-price{width:12mm}
+.receipt table.items .c-amt{width:15mm}
+.receipt table.items th{font-size:8pt;font-weight:700;text-align:left;padding:.4mm 0;background:none;color:#000;border:0;border-bottom:1px solid #000;text-transform:none;letter-spacing:0;white-space:nowrap}
+.receipt table.items th.r{text-align:right}
+.receipt table.items td{font-size:8.5pt;padding:.8mm 0;word-break:break-word}
+.receipt table.items td.r{padding-left:0;white-space:nowrap}
+.receipt table.items td:nth-child(3){padding-left:1mm;padding-right:1mm}
+.receipt .tot td{font-weight:700;font-size:11pt;padding-top:1mm}
+.receipt-wrap{background:#fff;color:#000;border:1px solid var(--bd);border-radius:var(--r);padding:8px;max-width:340px;margin:0 auto}
+#receiptPrint{display:none}
+@media print{
+  body.print-receipt .app,body.print-receipt .toast,body.print-receipt .modal-back,body.print-receipt .idle-warn{display:none!important}
+  body.print-receipt #receiptPrint{display:block}
+  body.print-receipt{background:#fff;margin:0}
+  body.print-receipt .receipt{margin:0 auto}
+}

@@ -1,0 +1,9 @@
+/* Printing (used by Low Stock and Expiry lists; the receipt will use it too) */
+.print-head{display:none}
+@media print{
+  .sidebar,.topbar,.overlay,.no-print,.tabs,.toolbar,.page-head .btn,.actions,.toast,.notice{display:none!important}
+  .app{display:block}.content{padding:0;max-width:none}
+  body{background:#fff}.card{border:0;padding:0}
+  .print-head{display:block!important;margin-bottom:10px}.print-head h1{font-size:18px}.print-head p{margin:2px 0;color:#444}
+  table{min-width:0}.table-wrap{overflow:visible}
+}

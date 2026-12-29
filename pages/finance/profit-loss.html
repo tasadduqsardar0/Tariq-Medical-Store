@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Profit and Loss - Tariq Medical Store</title>
+<style>
+  .stmt tr.tot td{font-weight:700;background:#f4f8f9}
+  .stmt tr.sub td:first-child{padding-left:22px;color:var(--mu)}
+  .kpi.loss{background:var(--danger);border-color:var(--danger);color:#fff}
+  .kpi.loss small{color:#fde0e1}
+</style>
+</head>
+<body data-root="../../" data-page="profit-loss" data-title="Profit and Loss">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Profit and Loss</h1><p>Sales revenue, cost of medicines sold, operating expenses and net profit.</p></div>
+    <button class="btn" id="print">Print Statement</button>
+  </div>
+  <div class="card" style="margin-bottom:14px">
+    <div class="toolbar" style="margin:0">
+      <select class="input" id="period" style="max-width:190px">
+        <option value="month">This month</option>
+        <option value="today">Today</option>
+        <option value="yesterday">Yesterday</option>
+        <option value="week">Last 7 days</option>
+        <option value="lastmonth">Last month</option>
+        <option value="all">All time</option>
+        <option value="custom">Choose dates</option>
+      </select>
+      <span id="dates" style="display:none"><input class="input" type="date" id="from" style="max-width:160px;display:inline-block"> to <input class="input" type="date" id="to" style="max-width:160px;display:inline-block"></span>
+      <span class="small" id="rangeText"></span>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card kpi"><small>Net sales</small><b id="kSales">Rs 0</b><small id="kInvoices"></small></div>
+    <div class="card kpi"><small>Gross profit</small><b id="kGross">Rs 0</b><small id="kCogs"></small></div>
+    <div class="card kpi"><small>Operating expenses</small><b id="kExp">Rs 0</b><small id="kExpCount"></small></div>
+    <div class="card kpi primary" id="kNetCard"><small id="kNetLabel">Net profit</small><b id="kNet">Rs 0</b><small id="kMargin"></small></div>
+  </div>
+  <div class="two">
+    <div class="card">
+      <h2>Income &amp; Expense Statement</h2>
+      <div class="table-wrap"><table class="stmt"><tbody id="stmt"></tbody></table></div>
+    </div>
+    <div>
+      <div class="card" style="margin-bottom:12px">
+        <h2>Sales by Payment Method</h2>
+        <div id="payBox"></div>
+      </div>
+      <div class="card">
+        <h2>Purchasing Snapshot</h2>
+        <div id="purBox"></div>
+        <p class="small" style="margin:10px 0 0">Note: Profit is based on the cost of medicines sold (COGS), not total stock purchased.</p>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/finance.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var S = { period: 'month', from: '', to: '', data: null };
+
+  function dateBounds() {
+    var now = new Date(), t = Utils.dateKey(now);
+    if (S.period === 'today') return [t, t];
+    if (S.period === 'yesterday') { var y = new Date(now); y.setDate(y.getDate() - 1); var yk = Utils.dateKey(y); return [yk, yk]; }
+    if (S.period === 'week') { var w = new Date(now); w.setDate(w.getDate() - 6); return [Utils.dateKey(w), t]; }
+    if (S.period === 'month') return [t.slice(0, 7) + '-01', t];
+    if (S.period === 'lastmonth') {
+      var first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      var last = new Date(now.getFullYear(), now.getMonth(), 0);
+      return [Utils.dateKey(first), Utils.dateKey(last)];
+    }
+    if (S.period === 'custom') return [S.from || '', S.to || ''];
+    return ['', ''];
+  }
+
+  function rangeLabel(b) {
+    if (!b[0] && !b[1]) return 'All time';
+    if (b[0] === b[1]) return Utils.dateText(b[0] + 'T12:00:00');
+    return (b[0] ? Utils.dateText(b[0] + 'T12:00:00') : 'Start') + ' to ' + (b[1] ? Utils.dateText(b[1] + 'T12:00:00') : 'Today');
+  }
+
+  function stmtRows(d) {
+    function tr(label, val, cls) {
+      return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><td>' + label + '</td><td style="text-align:right">' + val + '</td></tr>';
+    }
+    var rows = [
+      tr('Gross sales (before discounts)', rs(d.subtotal)),
+      tr('Less: Bill discounts', d.discounts > 0 ? '- ' + rs(d.discounts) : rs(0), 'sub'),
+      tr('Sales after discounts', rs(d.grossSales)),
+      tr('Less: Sales returns', d.salesReturns > 0 ? '- ' + rs(d.salesReturns) : rs(0), 'sub'),
+      tr('Net Sales', rs(d.netSales), 'tot'),
+      tr('Less: Cost of goods sold (COGS)', d.cogs > 0 ? '- ' + rs(d.cogs) : rs(0), 'sub'),
+      tr('Gross Profit', rs(d.grossProfit), 'tot')
+    ];
+    if (d.expensesByCat.length) {
+      rows.push(tr('Operating Expenses', '', ''));
+      d.expensesByCat.forEach(function (x) {
+        rows.push(tr(esc(x.category), '- ' + rs(x.amount), 'sub'));
+      });
+    } else {
+      rows.push(tr('Less: Operating expenses', rs(0), 'sub'));
+    }
+    rows.push(tr('Total Operating Expenses', d.expensesTotal > 0 ? '- ' + rs(d.expensesTotal) : rs(0)));
+    rows.push(tr(d.netProfit >= 0 ? 'Net Profit' : 'Net Loss', (d.netProfit < 0 ? '- ' : '') + rs(Math.abs(d.netProfit)), 'tot'));
+    return rows.join('');
+  }
+
+  async function render() {
+    var b = dateBounds();
+    var d = await Finance.profitLoss(b[0], b[1]);
+    S.data = { bounds: b, d: d };
+
+    $('rangeText').textContent = rangeLabel(b);
+    $('kSales').textContent = rs(d.netSales);
+    $('kInvoices').textContent = d.invoiceCount + ' sale' + (d.invoiceCount === 1 ? '' : 's') + (d.returnCount ? ', ' + d.returnCount + ' return' + (d.returnCount === 1 ? '' : 's') : '');
+    $('kGross').textContent = rs(d.grossProfit);
+    $('kCogs').textContent = 'COGS: ' + rs(d.cogs);
+    $('kExp').textContent = rs(d.expensesTotal);
+    $('kExpCount').textContent = d.expenseCount + ' expense' + (d.expenseCount === 1 ? '' : 's');
+
+    var loss = d.netProfit < 0;
+    $('kNetCard').className = 'card kpi ' + (loss ? 'loss' : 'primary');
+    $('kNetLabel').textContent = loss ? 'Net loss' : 'Net profit';
+    $('kNet').textContent = (loss ? '- ' : '') + rs(Math.abs(d.netProfit));
+    $('kMargin').textContent = d.netSales > 0 ? 'Margin: ' + d.marginPct + '%' : 'No sales in period';
+
+    $('stmt').innerHTML = stmtRows(d);
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><b>' + v + '</b></div>'; }
+    $('payBox').innerHTML = kv('Cash', rs(d.payBreakdown.cash)) + kv('Card', rs(d.payBreakdown.card)) + kv('Udhaar (credit)', rs(d.payBreakdown.credit));
+    $('purBox').innerHTML = kv('Goods received', rs(d.boughtTotal)) + kv('Purchase returns', rs(d.purchaseReturnTotal)) + kv('Paid to suppliers', rs(d.supplierPaidTotal));
+  }
+
+  $('print').onclick = function () {
+    if (!S.data) return;
+    var d = S.data.d, lbl = rangeLabel(S.data.bounds);
+    Finance.printDoc('Profit and Loss - ' + lbl,
+      '<h2>Profit and Loss Statement</h2><p><b>Period:</b> ' + esc(lbl) + '</p>' +
+      '<table><tbody>' + stmtRows(d) + '</tbody></table>' +
+      '<p style="margin-top:12px"><b>Payment Breakdown:</b> Cash ' + rs(d.payBreakdown.cash) + ' | Card ' + rs(d.payBreakdown.card) + ' | Udhaar ' + rs(d.payBreakdown.credit) + '</p>');
+  };
+
+  $('period').onchange = function () { S.period = this.value; $('dates').style.display = this.value === 'custom' ? '' : 'none'; render(); };
+  $('from').onchange = function () { S.from = this.value; render(); };
+  $('to').onchange = function () { S.to = this.value; render(); };
+
+  await render();
+})();
+</script>
+</body></html>

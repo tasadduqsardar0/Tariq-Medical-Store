@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Substitutes - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="substitutes" data-title="Substitutes">
+<main id="page-content">
+  <div class="page-head"><div><h1>Substitutes</h1><p>Find other medicines with the same salt.</p></div></div>
+  <div class="card">
+    <div class="field" style="max-width:460px;margin-bottom:8px"><label for="q">Search a medicine or a salt</label><input class="input" id="q" placeholder="e.g. Panadol or Paracetamol" autocomplete="off"></div>
+    <div id="results"></div>
+    <div id="outstock" style="margin-top:10px"></div>
+  </div>
+  <div id="view" style="margin-top:12px"></div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var S = { meds: [], an: null, sel: null };
+  function find(id) { return S.meds.filter(function (m) { return m.id === id; })[0]; }
+  function sellable(m) { return S.an.byMed[m.id].sellable; }
+  function flags(m) { return Stock.flags(m, S.an.byMed[m.id]); }
+  function r2(n) { return Math.round(n * 100) / 100; }
+  function info(m) { return esc([m.generic, m.strength, m.form, m.manufacturer].filter(Boolean).join(' | ')); }
+  function stockChip(m) { var f = flags(m); return f.out ? '<span class="chip low">Out of stock</span>' : f.low ? '<span class="chip low">Low stock</span>' : '<span class="chip">In stock</span>'; }
+  async function load() {
+    var near = Number(await DB.getSetting('nearExpiryDays', 30)) || 30;
+    S.meds = (await DB.all('medicines')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.an = Stock.analyze(S.meds, await DB.all('batches'), near);
+    var id = new URLSearchParams(location.search).get('medicine'); if (id) S.sel = find(id) || null;
+    renderOut(); renderView();
+  }
+  function renderOut() {
+    var out = S.meds.filter(function (m) { return flags(m).out; }).slice(0, 12);
+    $('outstock').innerHTML = out.length ? '<div class="small">Out of stock now (click one to see its substitutes):</div><div class="tabs" style="margin:6px 0 0">' +
+      out.map(function (m) { return '<button type="button" class="tab" data-pick="' + m.id + '">' + esc(m.name) + '</button>'; }).join('') + '</div>' : '';
+  }
+  function renderResults(q) {
+    q = q.toLowerCase();
+    if (!q) { $('results').innerHTML = ''; return; }
+    var list = S.meds.filter(function (m) { return [m.name, m.generic, m.strength, m.manufacturer, m.barcode].join(' ').toLowerCase().indexOf(q) >= 0; }).slice(0, 10);
+    $('results').innerHTML = list.length ? list.map(function (m) {
+      return '<button type="button" class="list-row" data-pick="' + m.id + '" style="width:100%;background:none;border:0;border-bottom:1px solid var(--bd);text-align:left;cursor:pointer;color:inherit;font:inherit"><div class="grow"><b>' + esc(m.name) + '</b><small>' + info(m) + '</small></div>' + stockChip(m) + '</button>';
+    }).join('') : '<div class="empty">No medicine found.</div>';
+  }
+  function tableHtml(list, sel, cheapest, showReason) {
+    var rows = list.map(function (x) {
+      var m = x.m, same = m.packLabel === sel.packLabel && Stock.unitsPerPack(m) === Stock.unitsPerPack(sel), d = r2(m.salePrice - sel.salePrice);
+      var cmp = !same ? '<span class="small">different pack size</span>' : d < 0 ? '<span style="color:var(--pd)"><b>Rs ' + Math.abs(d) + ' cheaper</b></span>' : d > 0 ? 'Rs ' + d + ' more' : 'Same price';
+      return '<tr><td><b>' + esc(m.name) + '</b>' + (m.id === cheapest ? ' <span class="chip">Cheapest</span>' : '') + '<div class="small">' + esc(m.manufacturer || '') + '</div></td>' +
+        '<td>' + esc(m.strength || '-') + '</td><td>' + esc(m.form || '-') + '</td>' +
+        '<td>' + Utils.rs(m.salePrice) + '<div class="small">per ' + esc(m.packLabel || 'pack') + (m.allowLoose ? ', ' + Utils.rs(m.loosePrice) + ' per ' + esc(m.looseLabel || 'unit') : '') + '</div></td><td>' + cmp + '</td>' +
+        '<td>' + esc(Utils.stockText(sellable(m), m)) + '<div>' + stockChip(m) + '</div></td>' + (showReason ? '<td>' + esc(x.reasons.join('; ')) + '</td>' : '') + '</tr>';
+    }).join('');
+    return '<div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Strength</th><th>Form</th><th>Price</th><th>Compared</th><th>Stock</th>' + (showReason ? '<th>Why check</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+  function renderView() {
+    var sel = S.sel; if (!sel) { $('view').innerHTML = ''; return; }
+    var head = '<div class="card"><h2>Selected medicine</h2><div class="list-row" style="border:0;padding:0"><div class="grow"><b>' + esc(sel.name) + '</b><small>' + info(sel) + '</small></div><div style="text-align:right">' +
+      Utils.rs(sel.salePrice) + ' per ' + esc(sel.packLabel || 'pack') + '<div class="small">Stock: ' + esc(Utils.stockText(sellable(sel), sel)) + '</div>' + stockChip(sel) + '</div></div></div>';
+    var key = Stock.saltKey(sel);
+    if (!key) { $('view').innerHTML = head + '<div class="card" style="margin-top:12px"><div class="empty">No salt is entered for this medicine, so substitutes cannot be found. Edit the medicine and add its generic name.</div></div>'; return; }
+    var exact = [], check = [];
+    S.meds.forEach(function (m) {
+      if (m.id === sel.id || Stock.saltKey(m) !== key) return;
+      var why = [], s1 = Stock.strengthKey(sel), s2 = Stock.strengthKey(m);
+      if (String(m.form || '').toLowerCase() !== String(sel.form || '').toLowerCase()) why.push('Different form (' + (m.form || 'not entered') + ')');
+      if (!s1 || !s2) why.push('Strength not entered'); else if (s1 !== s2) why.push('Different strength (' + m.strength + ' instead of ' + sel.strength + ')');
+      (why.length ? check : exact).push({ m: m, reasons: why });
+    });
+    function order(a, b) { var ia = sellable(a.m) > 0 ? 0 : 1, ib = sellable(b.m) > 0 ? 0 : 1; return (ia - ib) || (a.m.salePrice - b.m.salePrice) || a.m.name.localeCompare(b.m.name); }
+    exact.sort(order); check.sort(order);
+    var cheapest = ''; exact.forEach(function (x) { var same = x.m.packLabel === sel.packLabel && Stock.unitsPerPack(x.m) === Stock.unitsPerPack(sel); if (!cheapest && same && sellable(x.m) > 0) cheapest = x.m.id; });
+    var html = head + '<div class="card" style="margin-top:12px"><h2>Exact substitutes (same salt, form and strength): ' + exact.length + '</h2>' +
+      (exact.length ? tableHtml(exact, sel, cheapest, false) : '<div class="empty">No exact substitute found.</div>') + '</div>';
+    html += '<div class="card" style="margin-top:12px"><h2>Same salt, check before substituting: ' + check.length + '</h2>' +
+      (check.length ? '<div class="notice">These have the same salt but a different strength or form. Check with the doctor or the prescription before giving them instead.</div>' + tableHtml(check, sel, '', true) : '<div class="empty">No other medicine with this salt.</div>') + '</div>';
+    $('view').innerHTML = html;
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-pick]'); if (!b) return;
+    S.sel = find(b.dataset.pick); $('results').innerHTML = ''; $('q').value = ''; renderView();
+    $('view').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  $('q').oninput = function () { renderResults(this.value.trim()); };
+  await load();
+})();
+</script>
+</body></html>

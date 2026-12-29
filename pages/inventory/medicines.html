@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Medicines - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="medicines" data-title="Medicines">
+<main id="page-content">
+  <div class="page-head"><div><h1>Medicines</h1><p>All medicines, prices and stock.</p></div><button class="btn" id="add">+ Add Medicine</button></div>
+  <div class="card">
+    <div class="toolbar"><input class="input" id="q" placeholder="Search by name, salt, company or barcode"><div class="tabs" id="tabs" style="margin:0"></div></div>
+    <div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Category</th><th>Stock</th><th>Price</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var me = await Auth.current(), isOwner = !!me && me.role === 'owner';
+  var FORMS = ['Tablet', 'Capsule', 'Syrup', 'Injection', 'Ointment', 'Cream', 'Drops', 'Powder', 'Other'];
+  var PACKS = ['Strip', 'Bottle', 'Box', 'Tube', 'Pack', 'Vial', 'Sachet'];
+  var S = { meds: [], batches: [], cats: [], an: null, near: 30, q: '', f: 'all' };
+  function r2(n) { return Math.round(n * 100) / 100; }
+  function byName(a, b) { return a.name.localeCompare(b.name); }
+  function catName(id) { var c = S.cats.filter(function (x) { return x.id === id; })[0]; return c ? c.name : '-'; }
+  function find(id) { return S.meds.filter(function (m) { return m.id === id; })[0]; }
+  function same(a, b) { return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); }
+
+  async function load() {
+    S.near = Number(await DB.getSetting('nearExpiryDays', 30)) || 30;
+    S.meds = await DB.all('medicines'); S.batches = await DB.all('batches'); S.cats = await DB.all('categories');
+    S.an = Stock.analyze(S.meds, S.batches, S.near); render();
+  }
+  function flagsOf(m) { return Stock.flags(m, S.an.byMed[m.id]); }
+  function chips(m) {
+    var f = flagsOf(m), c = [];
+    if (f.out) c.push('<span class="chip low">Out of stock</span>'); else if (f.low) c.push('<span class="chip low">Low stock</span>');
+    if (f.expired) c.push('<span class="chip expired">Expired stock</span>');
+    if (f.near) c.push('<span class="chip soon">Near expiry</span>');
+    return c.join(' ') || '<span class="chip">OK</span>';
+  }
+  function render() {
+    var q = S.q.toLowerCase();
+    var tabs = [['all', 'All', function () { return true; }], ['low', 'Low stock', function (f) { return f.low; }],
+                ['near', 'Expiring', function (f) { return f.near; }], ['expired', 'Expired', function (f) { return f.expired; }]];
+    $('tabs').innerHTML = tabs.map(function (t) {
+      var n = S.meds.filter(function (m) { return t[2](flagsOf(m)); }).length;
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + n + ')</button>';
+    }).join('');
+    var fn = tabs.filter(function (t) { return t[0] === S.f; })[0][2];
+    var list = S.meds.filter(function (m) {
+      var hay = [m.name, m.generic, m.strength, m.manufacturer, m.barcode].join(' ').toLowerCase();
+      return (!q || hay.indexOf(q) >= 0) && fn(flagsOf(m));
+    }).sort(byName);
+    $('rows').innerHTML = list.map(function (m) {
+      var rec = S.an.byMed[m.id];
+      var badges = (m.isControlled ? ' <span class="chip expired">Controlled</span>' : (m.requiresPrescription ? ' <span class="chip soon">Rx</span>' : ''));
+      return '<tr><td><b>' + esc(m.name) + '</b>' + badges + '<div class="small">' + esc([m.generic, m.strength, m.manufacturer].filter(Boolean).join(' | ')) + '</div></td>' +
+        '<td>' + esc(catName(m.categoryId)) + '</td>' +
+        '<td>' + esc(Utils.stockText(rec.sellable, m)) + (rec.expired ? '<div class="small">+ ' + esc(Utils.stockText(rec.expired, m)) + ' expired</div>' : '') + '</td>' +
+        '<td>' + Utils.rs(m.salePrice) + (m.allowLoose ? '<div class="small">' + Utils.rs(m.loosePrice) + ' / ' + esc(m.looseLabel || 'Unit') + '</div>' : '') + '</td>' +
+        '<td>' + chips(m) + '</td><td class="actions"><button class="btn btn-outline btn-sm" data-act="view" data-id="' + m.id + '">View</button>' +
+        '<button class="btn btn-outline btn-sm" data-act="edit" data-id="' + m.id + '">Edit</button></td></tr>';
+    }).join('');
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.meds.length ? 'No medicines match your search or filter.' : 'No medicines yet. Click "+ Add Medicine" to add the first one.';
+  }
+
+  function opt(arr, val) { return arr.map(function (x) { return '<option' + (x === val ? ' selected' : '') + '>' + x + '</option>'; }).join(''); }
+  function medFormHtml(m) {
+    m = m || {}; var isNew = !m.id;
+    var cats = '<option value="">No category</option>' + S.cats.slice().sort(byName).map(function (c) {
+      return '<option value="' + c.id + '"' + (c.id === m.categoryId ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('');
+    function inp(label, name, val, extra, hint, cls) {
+      return '<div class="field ' + (cls || '') + '"><label>' + label + '</label><input class="input" name="' + name + '" value="' + esc(val == null ? '' : val) + '" ' + (extra || '') + '>' + (hint ? '<div class="hint">' + hint + '</div>' : '') + '</div>';
+    }
+    return '<div class="form-grid">' +
+      inp('Medicine name *', 'name', m.name, 'placeholder="e.g. Panadol 500mg"', '', 'full') +
+      inp('Generic name / salt', 'generic', m.generic, 'placeholder="e.g. Paracetamol"') + inp('Strength', 'strength', m.strength, 'placeholder="e.g. 500mg"') + inp('Company', 'manufacturer', m.manufacturer) +
+      '<div class="field"><label>Category</label><select class="input" name="categoryId">' + cats + '</select></div>' +
+      '<div class="field"><label>Form</label><select class="input" name="form">' + opt(FORMS, m.form || 'Tablet') + '</select></div>' +
+      '<div class="field"><label>Pack type</label><select class="input" name="packLabel">' + opt(PACKS, m.packLabel || 'Strip') + '</select></div>' +
+      inp('Units in one pack', 'unitsPerPack', m.unitsPerPack || 1, 'type="number" min="1" step="1"', 'Strip of 10 tablets = 10. Syrup bottle = 1.') +
+      inp('Loose unit name', 'looseLabel', m.looseLabel || 'Tablet', '', '', '" data-loose="1') +
+      '<div class="check full" data-loose="1"><input type="checkbox" name="allowLoose" id="al"' + (m.allowLoose ? ' checked' : '') + '><label for="al" style="margin:0">Can be sold loose (single units)</label></div>' +
+      inp('Sale price per pack (Rs) *', 'salePrice', m.salePrice, 'type="number" min="0" step="0.01"') +
+      inp('Loose price per unit (Rs)', 'loosePrice', m.loosePrice, 'type="number" min="0" step="0.01"', 'Filled automatically. You can change it.', '" data-loose="1') +
+      inp('Minimum stock (packs)', 'minStock', m.minStock === undefined ? 10 : m.minStock, 'type="number" min="0" step="1"', 'You get an alert when stock falls to this.') +
+      inp('Barcode', 'barcode', m.barcode) +
+      '<div class="check"><input type="checkbox" name="requiresPrescription" id="rxReq"' + (m.requiresPrescription || m.isControlled ? ' checked' : '') + '><label for="rxReq" style="margin:0">Requires prescription (Rx)</label></div>' +
+      '<div class="check"><input type="checkbox" name="isControlled" id="ctrlDrug"' + (m.isControlled ? ' checked' : '') + '><label for="ctrlDrug" style="margin:0">Controlled / Schedule drug</label></div>' +
+      (isNew ? '<h3>First batch (optional)</h3>' +
+        inp('Batch number', 'batchNo', '') + inp('Expiry date', 'expiry', '', 'type="date"') +
+        inp('Quantity (packs)', 'packs', '', 'type="number" min="0" step="1"') +
+        inp('Extra loose units', 'looseUnits', '', 'type="number" min="0" step="1"', '', '" data-loose="1') +
+        inp('Purchase price per pack (Rs)', 'purchasePrice', '', 'type="number" min="0" step="0.01"') : '') + '</div>';
+  }
+  function wire(form) {
+    var f = function (n) { return form.elements[n]; };
+    var auto = r2(Number(f('salePrice').value) / (Number(f('unitsPerPack').value) || 1));
+    var manual = f('loosePrice').value !== '' && f('salePrice').value !== '' && Math.abs(Number(f('loosePrice').value) - auto) > 0.005;
+    function sync() {
+      var upp = parseInt(f('unitsPerPack').value, 10) || 1;
+      Array.prototype.forEach.call(form.querySelectorAll('[data-loose]'), function (e) { e.style.display = upp > 1 ? '' : 'none'; });
+      if (!manual && upp > 1 && f('salePrice').value !== '') f('loosePrice').value = r2(Number(f('salePrice').value) / upp);
+    }
+    f('loosePrice').oninput = function () { manual = true; };
+    f('isControlled').onchange = function () { if (this.checked) f('requiresPrescription').checked = true; };
+    f('salePrice').oninput = sync; f('unitsPerPack').oninput = sync; sync();
+  }
+  function intOrThrow(v, label) {
+    var n = v === '' ? 0 : Number(v);
+    if (!Number.isInteger(n) || n < 0) throw new Error(label + ' must be a whole number (0 or more).');
+    return n;
+  }
+  function readMed(form, ex) {
+    var d = UI.formData(form);
+    if (!d.name) throw new Error('Medicine name is required.');
+    var upp = Number(d.unitsPerPack === '' ? 1 : d.unitsPerPack);
+    if (!Number.isInteger(upp) || upp < 1) throw new Error('Units in one pack must be a whole number, 1 or more.');
+    if (d.salePrice === '' || !(Number(d.salePrice) >= 0)) throw new Error('Please enter the sale price per pack.');
+    var sale = Number(d.salePrice), min = d.minStock === '' ? 10 : Number(d.minStock);
+    if (!(min >= 0)) throw new Error('Minimum stock must be 0 or more.');
+    var allow = upp > 1 && !!d.allowLoose, lp = null;
+    if (allow) { lp = d.loosePrice === '' ? r2(sale / upp) : Number(d.loosePrice); if (!(lp >= 0)) throw new Error('Loose price must be 0 or more.'); }
+    S.meds.forEach(function (o) {
+      if (ex && o.id === ex.id) return;
+      if (d.barcode && same(o.barcode, d.barcode)) throw new Error('This barcode is already used by "' + o.name + '".');
+      if (same(o.name, d.name) && same(o.manufacturer, d.manufacturer)) throw new Error('This medicine (same name and company) already exists.');
+    });
+    if (ex) {
+      var has = (S.an.byMed[ex.id].total > 0), oldUpp = Stock.unitsPerPack(ex);
+      if (has && upp !== oldUpp) throw new Error('Units in one pack cannot be changed while this medicine has stock. Bring the stock to 0 first.');
+    }
+    var med = { name: d.name, generic: d.generic, strength: d.strength, categoryId: d.categoryId, manufacturer: d.manufacturer, form: d.form, packLabel: d.packLabel,
+      unitsPerPack: upp, looseLabel: upp > 1 ? (d.looseLabel || 'Unit') : '', allowLoose: allow, salePrice: sale, loosePrice: lp, minStock: min, barcode: d.barcode,
+      requiresPrescription: !!(d.requiresPrescription || d.isControlled), isControlled: !!d.isControlled };
+    var batch = null;
+    if (!ex) {
+      var packs = intOrThrow(d.packs, 'Quantity (packs)'), loose = intOrThrow(d.looseUnits, 'Extra loose units');
+      if (loose > 0 && !allow) throw new Error('Tick "Can be sold loose" to add loose units.');
+      var qty = packs * upp + loose;
+      if (qty > 0) {
+        if (!d.expiry) throw new Error('Please enter the expiry date of the first batch.');
+        var days = Utils.daysUntil(d.expiry);
+        if (days === null) throw new Error('The expiry date is not valid.');
+        if (days < 0) throw new Error('This batch is already expired. Please check the expiry date.');
+        if (d.purchasePrice !== '' && !(Number(d.purchasePrice) >= 0)) throw new Error('Purchase price must be 0 or more.');
+        batch = { batchNo: d.batchNo, expiry: d.expiry, qty: qty, purchasePrice: d.purchasePrice === '' ? null : Number(d.purchasePrice) };
+      }
+    }
+    return { med: med, batch: batch };
+  }
+  function medForm(m) {
+    UI.modal({ title: m ? 'Edit Medicine' : 'Add Medicine', submitText: m ? 'Save changes' : 'Save medicine', html: medFormHtml(m), onOpen: wire,
+      onSubmit: async function (form) {
+        var r = readMed(form, m);
+        if (m) await DB.update('medicines', m.id, r.med);
+        else {
+          var rec = await DB.add('medicines', r.med);
+          if (r.batch) {
+            var nb = await DB.add('batches', Object.assign({ medicineId: rec.id }, r.batch));
+            await Stock.record({ batchId: nb.id, medicineId: rec.id, type: 'opening', qty: r.batch.qty, refTable: 'batches', refId: nb.id, userId: me.id });
+          }
+        }
+        UI.toast(m ? 'Medicine updated' : 'Medicine added'); await load();
+      } });
+  }
+  function showMed(m) {
+    var rec = S.an.byMed[m.id], bs = rec.batches.slice().sort(function (a, b) { return (Utils.daysUntil(a.expiry) || 0) - (Utils.daysUntil(b.expiry) || 0); });
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><span>' + esc(v) + '</span></div>'; }
+    var html = kv('Generic name', m.generic || '-') + kv('Strength', m.strength || '-') + kv('Company', m.manufacturer || '-') + kv('Category', catName(m.categoryId)) + kv('Form', m.form || '-') +
+      kv('Pack', (m.packLabel || 'Pack') + (m.unitsPerPack > 1 ? ' of ' + m.unitsPerPack + ' ' + Utils.plural(m.looseLabel || 'Unit', m.unitsPerPack) : '')) +
+      kv('Sale price', Utils.rs(m.salePrice) + ' per ' + (m.packLabel || 'pack')) + (m.allowLoose ? kv('Loose price', Utils.rs(m.loosePrice) + ' per ' + (m.looseLabel || 'unit')) : '') +
+      kv('Minimum stock', Stock.minPacks(m) + ' ' + Utils.plural(m.packLabel || 'Pack', Stock.minPacks(m))) + kv('Barcode', m.barcode || '-') +
+      kv('Dispensing rule', m.isControlled ? 'Controlled / Schedule drug (Register required)' : (m.requiresPrescription ? 'Prescription required (Rx)' : 'Over-the-counter (OTC)')) +
+      kv('Sellable stock', Utils.stockText(rec.sellable, m)) + (rec.expired ? kv('Expired stock', Utils.stockText(rec.expired, m)) : '') + '<h3>Batches</h3>' +
+      (bs.length ? bs.map(function (b) {
+        var d = Utils.daysUntil(b.expiry), st = Number(b.qty) > 0 && d !== null && d < 0 ? ' <span class="chip expired">Expired</span>' : (Number(b.qty) > 0 && d !== null && d <= S.near ? ' <span class="chip soon">Near expiry</span>' : '');
+        return '<div class="list-row"><div class="grow"><b>' + esc(b.batchNo || 'No batch no.') + '</b>' + st + '<small>Expiry ' + esc(Utils.expiryText(b.expiry)) + '</small></div><span>' + esc(Utils.stockText(b.qty, m)) + '</span></div>';
+      }).join('') : '<div class="empty">No batches yet. Add a batch to put stock in.</div>');
+    var extra = [{ text: 'Edit', onClick: function () { medForm(m); } }, { text: 'Add batch', onClick: function () { location.href = 'batches.html?medicine=' + m.id + '&add=1'; } }];
+    if (isOwner) extra.push({ text: 'Delete', cls: 'btn-danger', onClick: function () { delMed(m); } });
+    UI.modal({ title: m.name, html: html, extra: extra });
+  }
+  async function delMed(m) {
+    if (S.an.byMed[m.id].total > 0) return UI.toast('This medicine still has stock. Bring the stock to 0 before deleting it.', true);
+    if ((await DB.all('saleItems')).some(function (x) { return x.medicineId === m.id; })) return UI.toast('This medicine has sales history, so it cannot be deleted.', true);
+    if (!(await UI.confirm('Delete "' + m.name + '" and its empty batches?'))) return;
+    var gone = {};
+    for (var i = 0; i < S.batches.length; i++) if (S.batches[i].medicineId === m.id) { gone[S.batches[i].id] = 1; await DB.remove('batches', S.batches[i].id); }
+    await DB.removeWhere('stockMovements', function (x) { return gone[x.batchId]; });
+    await DB.removeWhere('stockAdjustments', function (x) { return gone[x.batchId]; });
+    await DB.remove('medicines', m.id); UI.toast('Medicine deleted'); await load();
+  }
+  $('add').onclick = function () { medForm(null); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  $('rows').onclick = function (e) {
+    var b = e.target.closest('button[data-act]'); if (!b) return;
+    var m = find(b.dataset.id); if (!m) return;
+    if (b.dataset.act === 'view') showMed(m); else medForm(m);
+  };
+  load();
+})();
+</script>
+</body></html>

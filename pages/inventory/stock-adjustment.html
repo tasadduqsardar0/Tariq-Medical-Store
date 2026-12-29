@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Stock Adjustment - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="stock-adjustment" data-title="Stock Adjustment">
+<main id="page-content">
+  <div class="page-head"><div><h1>Stock Adjustment</h1><p>Correct the stock of a batch and keep a record of why.</p></div><button class="btn" id="add">+ New Adjustment</button></div>
+  <div class="card">
+    <div class="toolbar"><input class="input" id="q" placeholder="Search by medicine or reason"><div class="tabs" id="tabs" style="margin:0"></div></div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Medicine</th><th>Batch</th><th>Type</th><th>Change</th><th>Stock before and after</th><th>Reason</th><th>By</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var me = await Auth.current();
+  var S = { meds: [], batches: [], adj: [], users: {}, q: '', f: 'all' };
+  var TYPES = { correction: ['Correction', ''], damage: ['Damage or loss', 'low'], disposal: ['Disposal', 'expired'] };
+  function med(id) { return S.meds.filter(function (m) { return m.id === id; })[0]; }
+  function batch(id) { return S.batches.filter(function (b) { return b.id === id; })[0]; }
+  async function load() {
+    S.meds = (await DB.all('medicines')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.batches = await DB.all('batches');
+    S.adj = (await DB.all('stockAdjustments')).sort(function (a, b) { return new Date(b.createdAt) - new Date(a.createdAt); });
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    render();
+  }
+  function render() {
+    var q = S.q.toLowerCase();
+    $('tabs').innerHTML = [['all', 'All'], ['correction', 'Correction'], ['damage', 'Damage or loss'], ['disposal', 'Disposal']].map(function (t) {
+      var n = S.adj.filter(function (a) { return t[0] === 'all' || a.adjustmentType === t[0]; }).length;
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + n + ')</button>';
+    }).join('');
+    var list = S.adj.filter(function (a) {
+      var m = med(a.medicineId);
+      return (S.f === 'all' || a.adjustmentType === S.f) && (!q || ((m ? m.name : '') + ' ' + (a.reason || '')).toLowerCase().indexOf(q) >= 0);
+    });
+    $('rows').innerHTML = list.map(function (a) {
+      var m = med(a.medicineId), b = batch(a.batchId), t = TYPES[a.adjustmentType] || [a.adjustmentType, ''], d = a.qtyChangeUnits;
+      return '<tr><td>' + Utils.dateText(a.createdAt) + '<div class="small">' + Utils.timeText(a.createdAt) + '</div></td><td><b>' + esc(m ? m.name : 'Unknown medicine') + '</b></td>' +
+        '<td>' + esc(b ? (b.batchNo || '-') : '-') + '</td><td><span class="chip ' + t[1] + '">' + t[0] + '</span></td>' +
+        '<td style="color:' + (d < 0 ? 'var(--danger)' : 'var(--pd)') + '"><b>' + (d < 0 ? '- ' : '+ ') + esc(Utils.stockText(Math.abs(d), m)) + '</b></td>' +
+        '<td>' + esc(Utils.stockText(a.qtyBefore, m)) + '<div class="small">to ' + esc(Utils.stockText(a.qtyAfter, m)) + '</div></td>' +
+        '<td>' + esc(a.reason || '') + '</td><td>' + esc(S.users[a.userId] || '-') + '</td></tr>';
+    }).join('');
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.adj.length ? 'No adjustments match your search or filter.' : 'No adjustments yet. Click "+ New Adjustment" to correct the stock of a batch.';
+  }
+  function whole(v, label) { var n = v === '' ? 0 : Number(v); if (!Number.isInteger(n) || n < 0) throw new Error(label + ' must be a whole number (0 or more).'); return n; }
+  function formHtml() {
+    var withBatches = S.meds.filter(function (m) { return S.batches.some(function (b) { return b.medicineId === m.id; }); });
+    var opts = '<option value="">Select a medicine</option>' + withBatches.map(function (m) { return '<option value="' + m.id + '">' + esc(m.name + (m.manufacturer ? ' (' + m.manufacturer + ')' : '')) + '</option>'; }).join('');
+    return '<div class="form-grid"><div class="field full"><label>Medicine *</label><select class="input" name="medicineId">' + opts + '</select></div>' +
+      '<div class="field full"><label>Batch *</label><select class="input" name="batchId"><option value="">Select a medicine first</option></select><div class="hint" data-cur></div></div>' +
+      '<div class="field"><label>Type *</label><select class="input" name="type"><option value="correction">Correction (the count was wrong)</option><option value="damage">Damage or loss (reduce stock)</option></select></div>' +
+      '<div class="field"><label>Reason *</label><input class="input" name="reason" placeholder="e.g. Strip got wet"></div>' +
+      '<div class="field"><label>New quantity (packs) *</label><input class="input" name="packs" type="number" min="0" step="1"></div>' +
+      '<div class="field" data-loose><label>Extra loose units</label><input class="input" name="looseUnits" type="number" min="0" step="1"></div>' +
+      '<div class="full hint" data-preview></div></div>';
+  }
+  function wire(form) {
+    var f = function (n) { return form.elements[n]; };
+    function cur() { var b = batch(f('batchId').value); return { b: b, m: b ? med(b.medicineId) : null }; }
+    function preview() {
+      var c = cur(), p = form.querySelector('[data-preview]');
+      if (!c.b) { p.textContent = ''; return; }
+      var upp = Stock.unitsPerPack(c.m), loose = Number(f('looseUnits').value) || 0, packs = Number(f('packs').value);
+      if (f('packs').value === '' && f('looseUnits').value === '') { p.textContent = ''; return; }
+      var nq = (Number(f('packs').value) || 0) * upp + loose, cq = Math.floor(Number(c.b.qty) || 0), d = nq - cq;
+      p.textContent = 'Now: ' + Utils.stockText(cq, c.m) + '. New: ' + Utils.stockText(nq, c.m) + '. Change: ' + (d === 0 ? 'none' : (d < 0 ? '- ' : '+ ') + Utils.stockText(Math.abs(d), c.m)) + '.';
+    }
+    function sync() {
+      var c = cur(), allow = c.m && Stock.unitsPerPack(c.m) > 1 && c.m.allowLoose;
+      Array.prototype.forEach.call(form.querySelectorAll('[data-loose]'), function (e) { e.style.display = allow ? '' : 'none'; });
+      form.querySelector('[data-cur]').textContent = c.b ? 'Current stock of this batch: ' + Utils.stockText(c.b.qty, c.m) : '';
+      preview();
+    }
+    f('medicineId').onchange = function () {
+      var list = S.batches.filter(function (b) { return b.medicineId === f('medicineId').value; }).sort(function (a, b) { return (Utils.daysUntil(a.expiry) || 0) - (Utils.daysUntil(b.expiry) || 0); });
+      var m = med(f('medicineId').value);
+      f('batchId').innerHTML = list.length ? list.map(function (b) { return '<option value="' + b.id + '">' + esc((b.batchNo || 'No batch no.') + ' | expiry ' + Utils.expiryText(b.expiry) + ' | ' + Utils.stockText(b.qty, m)) + '</option>'; }).join('') : '<option value="">Select a medicine first</option>';
+      sync();
+    };
+    f('batchId').onchange = sync; f('packs').oninput = preview; f('looseUnits').oninput = preview; sync();
+  }
+  function openForm() {
+    if (!S.batches.length) return UI.toast('There are no batches yet. Add a batch first (Inventory > Batches).', true);
+    UI.modal({ title: 'New Stock Adjustment', submitText: 'Save adjustment', html: formHtml(), onOpen: wire,
+      onSubmit: async function (form) {
+        var d = UI.formData(form), b = batch(d.batchId);
+        if (!b) throw new Error('Please select a medicine and a batch.');
+        var m = med(b.medicineId), upp = Stock.unitsPerPack(m);
+        if (d.packs === '' && d.looseUnits === '') throw new Error('Please enter the new quantity (use 0 to empty the batch).');
+        var packs = whole(d.packs, 'New quantity (packs)'), loose = whole(d.looseUnits, 'Extra loose units');
+        if (loose > 0 && !(upp > 1 && m.allowLoose)) throw new Error('This medicine cannot be sold loose, so loose units are not allowed.');
+        if (!d.reason || d.reason.length < 3) throw new Error('Please write the reason.');
+        var nq = packs * upp + loose, cq = Math.floor(Number(b.qty) || 0);
+        if (nq === cq) throw new Error('The new quantity is the same as the current quantity.');
+        if (d.type === 'damage' && nq > cq) throw new Error('Damage or loss must reduce the stock. Choose Correction to increase it.');
+        await Stock.adjust({ batch: b, newQty: nq, type: d.type, reason: d.reason, userId: me.id });
+        UI.toast('Stock adjusted'); await load();
+      } });
+  }
+  $('add').onclick = openForm;
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  await load();
+})();
+</script>
+</body></html>

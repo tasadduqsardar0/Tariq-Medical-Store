@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Categories - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="categories" data-title="Categories">
+<main id="page-content">
+  <div class="page-head"><div><h1>Categories</h1><p>Group your medicines (tablets, syrups, injections and so on).</p></div><button class="btn" id="add">+ Add Category</button></div>
+  <div class="card">
+    <div class="table-wrap"><table><thead><tr><th>Category</th><th>Medicines</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var me = await Auth.current(), isOwner = !!me && me.role === 'owner';
+  var COMMON = ['Tablets', 'Capsules', 'Syrups', 'Injections', 'Ointments and Creams', 'Drops', 'Others'];
+  var cats = [];
+  function same(a, b) { return String(a).trim().toLowerCase() === String(b).trim().toLowerCase(); }
+  async function render() {
+    cats = (await DB.all('categories')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var meds = await DB.all('medicines'), count = {};
+    meds.forEach(function (m) { if (m.categoryId) count[m.categoryId] = (count[m.categoryId] || 0) + 1; });
+    $('rows').innerHTML = cats.map(function (c) {
+      return '<tr><td><b>' + esc(c.name) + '</b></td><td>' + (count[c.id] || 0) + '</td><td class="actions">' +
+        '<button class="btn btn-outline btn-sm" data-act="edit" data-id="' + c.id + '">Edit</button>' +
+        (isOwner ? '<button class="btn btn-danger btn-sm" data-act="del" data-id="' + c.id + '" data-n="' + (count[c.id] || 0) + '">Delete</button>' : '') + '</td></tr>';
+    }).join('');
+    $('empty').style.display = cats.length ? 'none' : 'block';
+    $('empty').innerHTML = 'No categories yet. Click <b>+ Add Category</b>, or <button class="btn btn-outline btn-sm" id="common">Add common categories</button>';
+    if ($('common')) $('common').onclick = addCommon;
+  }
+  function form(c) {
+    UI.modal({ title: c ? 'Edit Category' : 'Add Category', submitText: 'Save',
+      html: '<div class="field"><label>Category name *</label><input class="input" name="name" value="' + esc(c ? c.name : '') + '" placeholder="e.g. Syrups"></div>',
+      onSubmit: async function (f) {
+        var name = UI.formData(f).name;
+        if (!name) throw new Error('Please enter the category name.');
+        if (cats.some(function (x) { return x.id !== (c && c.id) && same(x.name, name); })) throw new Error('This category already exists.');
+        if (c) await DB.update('categories', c.id, { name: name }); else await DB.add('categories', { name: name });
+        UI.toast(c ? 'Category updated' : 'Category added'); await render();
+      } });
+  }
+  async function addCommon() {
+    var n = 0;
+    for (var i = 0; i < COMMON.length; i++) if (!cats.some(function (x) { return same(x.name, COMMON[i]); })) { await DB.add('categories', { name: COMMON[i] }); n++; }
+    UI.toast(n + ' categories added'); await render();
+  }
+  $('add').onclick = function () { form(null); };
+  $('rows').onclick = async function (e) {
+    var b = e.target.closest('button[data-act]'); if (!b) return;
+    var c = cats.filter(function (x) { return x.id === b.dataset.id; })[0]; if (!c) return;
+    if (b.dataset.act === 'edit') return form(c);
+    if (Number(b.dataset.n) > 0) return UI.toast('This category has ' + b.dataset.n + ' medicine(s). Move them to another category first.', true);
+    if (await UI.confirm('Delete the category "' + c.name + '"?')) { await DB.remove('categories', c.id); UI.toast('Category deleted'); await render(); }
+  };
+  render();
+})();
+</script>
+</body></html>

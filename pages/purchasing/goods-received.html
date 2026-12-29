@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Goods Received - Tariq Medical Store</title>
+<style>
+  .grn-line{display:grid;grid-template-columns:minmax(160px,1.4fr) 105px 135px 75px 95px 85px 28px;gap:6px;align-items:center;margin-bottom:6px}
+  .grn-line .grn-amt{text-align:right;font-weight:600;white-space:nowrap}
+  .grn-line .x{background:none;border:0;font-size:22px;line-height:1;cursor:pointer;color:var(--mu)}
+  .grn-head{font-size:12px;color:var(--mu);font-weight:600;margin-bottom:4px}
+  .grn-lines{grid-column:1/-1;margin-bottom:6px}
+  @media(max-width:760px){.grn-head{display:none}.grn-line{grid-template-columns:1fr 1fr 28px}.grn-line select{grid-column:1/-1}.grn-line .grn-amt{text-align:left}}
+</style>
+</head>
+<body data-root="../../" data-page="goods-received" data-title="Goods Received">
+<main id="page-content">
+  <div class="page-head"><div><h1>Goods Received</h1><p>Record medicines arriving from suppliers (from a purchase order or directly) to add stock batches.</p></div><button class="btn" id="add">+ Receive Goods</button></div>
+  <div class="grid">
+    <div class="card kpi"><small>Deliveries recorded</small><b id="kCount">0</b></div>
+    <div class="card kpi primary"><small>Total value received</small><b id="kValue">Rs 0</b></div>
+    <div class="card kpi"><small>Open purchase orders</small><b id="kOpenPo">0</b></div>
+  </div>
+  <div class="card">
+    <div class="toolbar"><input class="input" id="q" placeholder="Search by GRN number, supplier or bill number"><div class="tabs" id="tabs" style="margin:0"></div></div>
+    <div class="table-wrap"><table><thead><tr><th>GRN</th><th>Received on</th><th>Supplier</th><th>PO / Bill</th><th>Items</th><th>Total</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/purchasing.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs, r2 = Purchasing.r2;
+  var me = await Auth.current();
+  var params = new URLSearchParams(location.search);
+  var S = { grns: [], items: [], pos: [], poItems: [], sups: [], meds: [], batches: [], users: {}, q: '', f: 'all' };
+
+  function sup(id) { return S.sups.filter(function (s) { return s.id === id; })[0]; }
+  function med(id) { return S.meds.filter(function (m) { return m.id === id; })[0]; }
+  function po(id) { return S.pos.filter(function (p) { return p.id === id; })[0]; }
+  function supName(id) { var s = sup(id); return s ? s.name : 'Unknown supplier'; }
+  function itemsOf(grnId) { return S.items.filter(function (i) { return i.grnId === grnId; }); }
+  function poItemsOf(poId) { return S.poItems.filter(function (i) { return i.poId === poId; }); }
+
+  async function load() {
+    S.grns = (await DB.all('goodsReceived')).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    S.items = await DB.all('goodsReceivedItems');
+    S.pos = await DB.all('purchaseOrders');
+    S.poItems = await DB.all('purchaseOrderItems');
+    S.sups = (await DB.all('suppliers')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.meds = (await DB.all('medicines')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.batches = await DB.all('batches');
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    render();
+  }
+
+  function render() {
+    var q = S.q.toLowerCase();
+    var tabs = [['all', 'All', function () { return true; }], ['po', 'From PO', function (g) { return !!g.poId; }], ['direct', 'Direct', function (g) { return !g.poId; }]];
+    $('tabs').innerHTML = tabs.map(function (t) {
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + S.grns.filter(t[2]).length + ')</button>';
+    }).join('');
+    var fn = tabs.filter(function (t) { return t[0] === S.f; })[0][2];
+    var totalVal = 0; S.grns.forEach(function (g) { totalVal += Number(g.total) || 0; });
+    $('kCount').textContent = S.grns.length;
+    $('kValue').textContent = rs(r2(totalVal));
+    $('kOpenPo').textContent = S.pos.filter(function (p) { return p.status === 'ordered' || p.status === 'partial'; }).length;
+
+    var list = S.grns.filter(function (g) {
+      var p = g.poId ? po(g.poId) : null;
+      var text = [g.grnNo, supName(g.supplierId), g.billNo || '', p ? p.poNo : ''].join(' ').toLowerCase();
+      return fn(g) && (!q || text.indexOf(q) >= 0);
+    });
+    $('rows').innerHTML = list.map(function (g) {
+      var p = g.poId ? po(g.poId) : null;
+      var ref = [p ? p.poNo : '', g.billNo ? 'Bill ' + g.billNo : ''].filter(Boolean).join(' | ') || '<span class="small">Direct</span>';
+      return '<tr><td><b>' + esc(g.grnNo) + '</b></td><td>' + esc(Utils.dateText(g.receivedOn + 'T12:00:00')) + '</td><td>' + esc(supName(g.supplierId)) + '</td>' +
+        '<td>' + (p || g.billNo ? esc(ref) : ref) + '</td><td>' + itemsOf(g.id).length + '</td><td><b>' + rs(g.total) + '</b></td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-view="' + g.id + '">View</button></td></tr>';
+    }).join('');
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.grns.length ? 'No deliveries match your search or filter.' : 'No goods received yet. Click "+ Receive Goods" to record a delivery.';
+  }
+
+  function needFirst(title, text, btn, href) {
+    UI.modal({ title: title, html: '<p>' + esc(text) + '</p>', extra: [{ text: btn, cls: 'go', onClick: function () { location.href = href; } }] });
+  }
+
+  function lineHtml(it, lockedPo) {
+    var medOpts = '<option value="">Select medicine</option>' + S.meds.map(function (m) {
+      return '<option value="' + m.id + '"' + (it && it.medicineId === m.id ? ' selected' : '') + '>' + esc(m.name + (m.manufacturer ? ' (' + m.manufacturer + ')' : '')) + '</option>';
+    }).join('');
+    return '<div class="grn-line" data-poitem="' + esc((it && it.poItemId) || '') + '" data-rem="' + (it && it.rem ? it.rem : '') + '">' +
+      '<select class="input" data-f="med" aria-label="Medicine"' + (lockedPo ? ' disabled' : '') + '>' + medOpts + '</select>' +
+      '<input class="input" data-f="batch" maxlength="40" placeholder="Batch no." aria-label="Batch number" value="' + esc((it && it.batchNo) || '') + '">' +
+      '<input class="input" data-f="exp" type="date" aria-label="Expiry date" value="' + esc((it && it.expiry) || '') + '">' +
+      '<input class="input" data-f="packs" type="number" min="' + (lockedPo ? '0' : '1') + '"' + (lockedPo && it && it.rem ? ' max="' + it.rem + '"' : '') + ' step="1" placeholder="Packs" aria-label="Packs" value="' + (it && it.packs !== undefined ? it.packs : '') + '">' +
+      '<input class="input" data-f="cost" type="number" min="0" step="0.01" placeholder="Cost/pack" aria-label="Cost per pack" value="' + (it && it.unitCost !== undefined ? it.unitCost : '') + '">' +
+      '<span class="grn-amt">Rs 0</span><button type="button" class="x" data-f="rm" aria-label="Remove row">&times;</button></div>';
+  }
+
+  function openForm(prePoId) {
+    if (!S.sups.length) return needFirst('Add a supplier first', 'Before receiving stock you need at least one supplier.', 'Go to Suppliers', 'suppliers.html');
+    if (!S.meds.length) return needFirst('Add a medicine first', 'Before receiving stock you need at least one medicine.', 'Go to Medicines', '../inventory/medicines.html');
+
+    var openPos = S.pos.filter(function (p) { return p.status === 'ordered' || p.status === 'partial'; });
+    var poOpts = '<option value="">Direct receive (no purchase order)</option>' + openPos.map(function (p) {
+      return '<option value="' + p.id + '"' + (p.id === prePoId ? ' selected' : '') + '>' + esc(p.poNo + ' - ' + supName(p.supplierId) + ' (' + Purchasing.statusLabel(p.status) + ')') + '</option>';
+    }).join('');
+    var supOpts = '<option value="">Select a supplier</option>' + S.sups.filter(function (s) { return s.active !== false; }).map(function (s) {
+      return '<option value="' + s.id + '">' + esc(s.name + (s.company ? ' - ' + s.company : '')) + '</option>';
+    }).join('');
+
+    UI.modal({
+      title: 'Receive Goods (GRN)', submitText: 'Save & Add Stock',
+      html: '<div class="form-grid">' +
+        '<div class="field full"><label>Purchase Order (optional)</label><select class="input" name="poId">' + poOpts + '</select></div>' +
+        '<div class="field"><label>Supplier *</label><select class="input" name="supplierId">' + supOpts + '</select></div>' +
+        '<div class="field"><label>Received date *</label><input class="input" type="date" name="receivedOn" value="' + Utils.today() + '"></div>' +
+        '<div class="field"><label>Supplier bill / invoice no.</label><input class="input" name="billNo" maxlength="40" placeholder="e.g. INV-8821"></div>' +
+        '<div class="field"><label>Note</label><input class="input" name="note" maxlength="200"></div>' +
+        '<h3>Medicines received</h3>' +
+        '<div class="grn-lines"><div class="grn-line grn-head"><span>Medicine</span><span>Batch no.</span><span>Expiry *</span><span>Packs *</span><span>Cost/pack *</span><span style="text-align:right">Amount</span><span></span></div><div data-lines></div></div>' +
+        '<div class="full" data-addwrap><button type="button" class="btn btn-outline btn-sm" data-addrow>+ Add another medicine</button></div>' +
+        '<div class="full" style="text-align:right;margin:10px 0"><b>Total: <span data-total>Rs 0</span></b></div></div>',
+      onOpen: function (f) {
+        f.closest('.modal').style.maxWidth = '920px';
+        var box = f.querySelector('[data-lines]'), poSel = f.elements['poId'], supSel = f.elements['supplierId'], addWrap = f.querySelector('[data-addwrap]');
+        function recalc() {
+          var total = 0;
+          Array.prototype.forEach.call(box.querySelectorAll('.grn-line'), function (row) {
+            var p = Number(row.querySelector('[data-f=packs]').value) || 0, c = Number(row.querySelector('[data-f=cost]').value) || 0, t = r2(p * c);
+            row.querySelector('.grn-amt').textContent = rs(t); total += t;
+          });
+          f.querySelector('[data-total]').textContent = rs(r2(total));
+        }
+        function addRow(it, locked) { box.insertAdjacentHTML('beforeend', lineHtml(it, locked)); }
+        function applyPo(poId) {
+          box.innerHTML = '';
+          var selectedPo = poId ? po(poId) : null;
+          if (selectedPo) {
+            if (!Array.prototype.some.call(supSel.options, function (o) { return o.value === selectedPo.supplierId; })) {
+              var opt = document.createElement('option'); opt.value = selectedPo.supplierId; opt.textContent = supName(selectedPo.supplierId); supSel.appendChild(opt);
+            }
+            supSel.value = selectedPo.supplierId; supSel.disabled = true; addWrap.style.display = 'none';
+            var remItems = poItemsOf(selectedPo.id).filter(function (i) { return i.packs - (i.receivedPacks || 0) > 0; });
+            remItems.forEach(function (i) {
+              var rem = i.packs - (i.receivedPacks || 0);
+              addRow({ poItemId: i.id, medicineId: i.medicineId, packs: rem, rem: rem, unitCost: i.unitCost }, true);
+            });
+          } else {
+            supSel.disabled = false; addWrap.style.display = '';
+            addRow(); addRow();
+          }
+          recalc();
+        }
+        poSel.onchange = function () { applyPo(poSel.value); };
+        box.oninput = recalc;
+        box.onchange = function (e) {
+          if (e.target.dataset.f !== 'med') return;
+          var row = e.target.closest('.grn-line'), cost = row.querySelector('[data-f=cost]');
+          if (e.target.value && cost.value === '') cost.value = Purchasing.lastCost(e.target.value, S.batches);
+          recalc();
+        };
+        box.onclick = function (e) {
+          if (e.target.dataset.f !== 'rm') return;
+          e.target.closest('.grn-line').remove();
+          if (!box.children.length && !poSel.value) addRow();
+          recalc();
+        };
+        f.querySelector('[data-addrow]').onclick = function () { addRow(); box.lastChild.querySelector('select').focus(); };
+        applyPo(prePoId && po(prePoId) ? prePoId : '');
+      },
+      onSubmit: async function (f) {
+        var d = UI.formData(f), selectedPo = d.poId ? po(d.poId) : null;
+        var supplierId = selectedPo ? selectedPo.supplierId : d.supplierId;
+        var items = [];
+        Array.prototype.forEach.call(f.querySelectorAll('[data-lines] .grn-line'), function (row) {
+          var mid = row.querySelector('[data-f=med]').value;
+          var batchNo = row.querySelector('[data-f=batch]').value.trim();
+          var expiry = row.querySelector('[data-f=exp]').value;
+          var packsStr = row.querySelector('[data-f=packs]').value.trim();
+          var costStr = row.querySelector('[data-f=cost]').value.trim();
+          var poItemId = row.dataset.poitem || '';
+          if (poItemId && (packsStr === '' || Number(packsStr) === 0)) return;
+          if (!poItemId && !mid && !batchNo && !expiry && !packsStr && !costStr) return;
+          items.push({ poItemId: poItemId || null, medicineId: mid, batchNo: batchNo, expiry: expiry, packs: packsStr === '' ? 0 : Number(packsStr), unitCost: costStr });
+        });
+        var grn = await Purchasing.receiveGoods({
+          supplierId: supplierId, poId: d.poId || null, billNo: d.billNo,
+          receivedOn: d.receivedOn, note: d.note, userId: me.id, items: items
+        });
+        UI.toast('Goods received: ' + grn.grnNo);
+        await load();
+      }
+    });
+  }
+
+  function view(g) {
+    var its = itemsOf(g.id), p = g.poId ? po(g.poId) : null;
+    function kv(a, v) { return '<div class="kv"><span>' + a + '</span><span>' + v + '</span></div>'; }
+    var h = kv('Supplier', esc(supName(g.supplierId))) +
+      kv('Received on', esc(Utils.dateText(g.receivedOn + 'T12:00:00'))) +
+      (p ? kv('Purchase order', esc(p.poNo)) : '') +
+      (g.billNo ? kv('Supplier bill no.', esc(g.billNo)) : '') +
+      kv('Recorded by', esc(S.users[g.userId] || '-')) +
+      (g.note ? kv('Note', esc(g.note)) : '') +
+      '<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Medicine</th><th>Batch</th><th>Expiry</th><th>Packs</th><th>Cost/pack</th><th>Amount</th></tr></thead><tbody>' +
+      its.map(function (i) {
+        var m = med(i.medicineId), label = (m && m.packLabel) || 'Pack';
+        return '<tr><td><b>' + esc(m ? m.name : 'Unknown medicine') + '</b></td><td>' + esc(i.batchNo || '-') + '</td><td>' + esc(Utils.expiryText(i.expiry)) + '</td>' +
+          '<td>' + i.packs + ' ' + esc(Utils.plural(label, i.packs)) + '</td><td>' + rs(i.unitCost) + '</td><td>' + rs(i.lineTotal) + '</td></tr>';
+      }).join('') + '</tbody></table></div><div style="text-align:right;margin-top:8px"><b>Total: ' + rs(g.total) + '</b></div>';
+    UI.modal({
+      title: g.grnNo, html: h,
+      extra: [
+        { text: 'Print', onClick: function () { printGrn(g, its, p); } },
+        { text: 'Return to supplier', onClick: function () { location.href = 'purchase-return.html?grn=' + g.id; } }
+      ]
+    });
+    var m = document.querySelector('.modal'); if (m) m.style.maxWidth = '780px';
+  }
+
+  function printGrn(g, its, p) {
+    var n = 0;
+    var rowsHtml = its.map(function (i) {
+      var m = med(i.medicineId);
+      return '<tr><td>' + (++n) + '</td><td>' + esc(m ? m.name : 'Unknown medicine') + '</td><td>' + esc(i.batchNo || '-') + '</td><td>' + esc(Utils.expiryText(i.expiry)) + '</td>' +
+        '<td>' + i.packs + ' ' + esc(Utils.plural((m && m.packLabel) || 'Pack', i.packs)) + '</td><td class="r">' + rs(i.unitCost) + '</td><td class="r">' + rs(i.lineTotal) + '</td></tr>';
+    }).join('');
+    Purchasing.printDoc(g.grnNo, '<h2>Goods Received Note ' + esc(g.grnNo) + '</h2>' +
+      '<p><b>Supplier:</b> ' + esc(supName(g.supplierId)) + '</p>' +
+      '<p><b>Date:</b> ' + esc(Utils.dateText(g.receivedOn + 'T12:00:00')) + '</p>' +
+      (p ? '<p><b>Purchase Order:</b> ' + esc(p.poNo) + '</p>' : '') +
+      (g.billNo ? '<p><b>Supplier Bill No.:</b> ' + esc(g.billNo) + '</p>' : '') +
+      (g.note ? '<p><b>Note:</b> ' + esc(g.note) + '</p>' : '') +
+      '<table><thead><tr><th>#</th><th>Medicine</th><th>Batch</th><th>Expiry</th><th>Quantity</th><th class="r">Cost/pack</th><th class="r">Amount</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
+      '<p class="r" style="margin-top:10px"><b>Total: ' + rs(g.total) + '</b></p>');
+  }
+
+  $('add').onclick = function () { openForm(''); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  $('rows').onclick = function (e) {
+    var btn = e.target.closest('[data-view]'); if (!btn) return;
+    var g = S.grns.filter(function (x) { return x.id === btn.dataset.view; })[0];
+    if (g) view(g);
+  };
+
+  await load();
+  var prePo = params.get('po');
+  if (prePo) openForm(prePo);
+})();
+</script>
+</body></html>

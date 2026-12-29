@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Held Bills - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="held-bills" data-title="Held Bills">
+<main id="page-content">
+  <div class="page-head"><div><h1>Held Bills</h1><p>Bills that were put on hold. Resume one to continue it on the New Sale page.</p></div><a class="btn" href="pos.html">New Sale</a></div>
+  <div class="card">
+    <div class="table-wrap"><table><thead><tr><th>Bill</th><th>Held at</th><th>Customer</th><th>Items</th><th>Amount</th><th>Note</th><th>By</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/billing.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var S = { held: [], items: [], meds: {}, custs: {}, users: {} };
+  async function load() {
+    S.held = (await DB.all('heldBills')).sort(function (a, b) { return new Date(b.createdAt) - new Date(a.createdAt); });
+    S.items = await DB.all('heldBillItems');
+    S.meds = {}; (await DB.all('medicines')).forEach(function (m) { S.meds[m.id] = m; });
+    S.custs = {}; (await DB.all('customers')).forEach(function (c) { S.custs[c.id] = c; });
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    render();
+  }
+  function render() {
+    $('rows').innerHTML = S.held.map(function (h) {
+      var items = S.items.filter(function (x) { return x.heldBillId === h.id; }), total = 0, names = [];
+      items.forEach(function (it) {
+        var m = S.meds[it.medicineId]; if (!m) return;
+        var qty = it.soldAs === 'pack' ? it.qtyUnits / Stock.unitsPerPack(m) : it.qtyUnits;
+        total += Billing.priceOf({ soldAs: it.soldAs }, m) * qty;
+        names.push(m.name + ' x ' + Billing.qtyText({ med: m, soldAs: it.soldAs, units: it.qtyUnits }));
+      });
+      var c = h.customerId ? S.custs[h.customerId] : null;
+      return '<tr><td><b>' + esc(h.holdNumber) + '</b></td><td>' + Utils.dateText(h.createdAt) + '<div class="small">' + Utils.timeText(h.createdAt) + '</div></td><td>' + esc(c ? c.name : 'Walk-in') + '</td>' +
+        '<td>' + items.length + '<div class="small">' + esc(names.join(', ')) + '</div></td><td><b>' + Utils.rs(Billing.r2(total)) + '</b></td><td>' + esc(h.note || '') + '</td><td>' + esc(S.users[h.userId] || '-') + '</td>' +
+        '<td class="actions"><a class="btn btn-sm" href="pos.html?resume=' + h.id + '">Resume</a><button class="btn btn-danger btn-sm" data-del="' + h.id + '">Delete</button></td></tr>';
+    }).join('');
+    $('empty').style.display = S.held.length ? 'none' : 'block';
+    $('empty').textContent = 'No held bills. On the New Sale page, press "Hold bill" to put a bill aside.';
+  }
+  $('rows').onclick = async function (e) {
+    var b = e.target.closest('[data-del]'); if (!b) return;
+    var h = S.held.filter(function (x) { return x.id === b.dataset.del; })[0];
+    if (await UI.confirm('Delete held bill ' + h.holdNumber + '? Its items are not sold and nothing is changed in stock.', 'Delete')) { await Billing.deleteHeld(h.id); UI.toast('Held bill deleted'); await load(); }
+  };
+  await load();
+})();
+</script>
+</body></html>

@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Prescriptions - Tariq Medical Store</title>
+<style>
+  .rx-lines{grid-column:1/-1;margin-bottom:8px}
+  .rx-line{border:1px solid var(--bd);border-radius:var(--r);padding:10px;margin-bottom:8px;background:var(--bg)}
+  .rx-top{display:grid;grid-template-columns:minmax(0,1.4fr) 110px 78px 28px;gap:6px;align-items:center}
+  .rx-bot{display:grid;grid-template-columns:1fr 1fr 1fr 1.2fr;gap:6px;margin-top:6px}
+  .rx-line .x{background:none;border:0;font-size:22px;line-height:1;cursor:pointer;color:var(--mu)}
+  .rx-meta{margin-top:4px;font-size:12px;color:var(--mu);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  @media(max-width:720px){
+    .rx-top{grid-template-columns:1fr 1fr 28px}.rx-top [data-f=med]{grid-column:1/-1}
+    .rx-bot{grid-template-columns:1fr 1fr}
+  }
+</style>
+</head>
+<body data-root="../../" data-page="prescriptions" data-title="Prescriptions">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Prescriptions</h1><p>Record patient prescriptions, track refills, and send medicines directly to New Sale (POS).</p></div>
+    <button class="btn" id="add">+ New Prescription</button>
+  </div>
+  <div class="grid">
+    <div class="card kpi primary"><small>Pending / Ready to dispense</small><b id="kPending">0</b></div>
+    <div class="card kpi"><small>Dispensed today</small><b id="kToday">0</b></div>
+    <div class="card kpi"><small>Refills available</small><b id="kRefills">0</b></div>
+    <div class="card kpi"><small>Total prescriptions</small><b id="kTotal">0</b></div>
+  </div>
+  <div class="card">
+    <div class="toolbar">
+      <input class="input" id="q" placeholder="Search Rx #, patient, phone, CNIC, doctor or medicine">
+      <div class="tabs" id="tabs" style="margin:0"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Rx #</th><th>Date</th><th>Patient</th><th>Doctor</th><th>Medicines</th><th>Refills</th><th>Status</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/prescriptions.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var me = await Auth.current(), isOwner = !!me && me.role === 'owner';
+  var S = { rxs: [], items: [], meds: [], medById: {}, batches: [], custs: [], custById: {}, salesById: {}, users: {}, an: null, q: '', f: 'all' };
+
+  function itemsOf(rxId) { return S.items.filter(function (x) { return x.prescriptionId === rxId; }); }
+  function findRx(id) { return S.rxs.filter(function (r) { return r.id === id; })[0]; }
+  function statusTag(rx) {
+    if (rx.status !== 'dispensed' && rx.status !== 'cancelled' && Prescriptions.isExpired(rx)) {
+      return '<span class="chip expired">Expired</span>';
+    }
+    return Prescriptions.statusChip(rx.status);
+  }
+  function hasControlled(rxId) {
+    return itemsOf(rxId).some(function (it) { var m = S.medById[it.medicineId]; return m && m.isControlled; });
+  }
+
+  async function load() {
+    var near = Number(await DB.getSetting('nearExpiryDays', 30)) || 30;
+    S.rxs = (await DB.all('prescriptions')).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    S.items = await DB.all('prescriptionItems');
+    S.meds = (await DB.all('medicines')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.medById = {}; S.meds.forEach(function (m) { S.medById[m.id] = m; });
+    S.batches = await DB.all('batches');
+    S.an = Stock.analyze(S.meds, S.batches, near);
+    S.custs = (await DB.all('customers')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.custById = {}; S.custs.forEach(function (c) { S.custById[c.id] = c; });
+    S.salesById = {}; (await DB.all('sales')).forEach(function (s) { S.salesById[s.id] = s; });
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    render();
+  }
+
+  function render() {
+    var today = Utils.today();
+    var pending = S.rxs.filter(function (r) { return (r.status === 'pending' || r.status === 'partial') && !Prescriptions.isExpired(r); }).length;
+    var dispToday = S.rxs.filter(function (r) { return r.lastDispensedAt && Utils.dateKey(r.lastDispensedAt) === today; }).length;
+    var refillsAvail = S.rxs.filter(function (r) { return r.status === 'dispensed' && !Prescriptions.isExpired(r) && Prescriptions.remainingRefills(r) > 0; }).length;
+    $('kPending').textContent = pending;
+    $('kToday').textContent = dispToday;
+    $('kRefills').textContent = refillsAvail;
+    $('kTotal').textContent = S.rxs.length;
+
+    var tabs = [
+      ['all', 'All', function () { return true; }],
+      ['pending', 'Pending', function (r) { return r.status === 'pending' && !Prescriptions.isExpired(r); }],
+      ['partial', 'Partly dispensed', function (r) { return r.status === 'partial' && !Prescriptions.isExpired(r); }],
+      ['dispensed', 'Dispensed', function (r) { return r.status === 'dispensed'; }],
+      ['expired', 'Expired', function (r) { return r.status !== 'dispensed' && r.status !== 'cancelled' && Prescriptions.isExpired(r); }],
+      ['cancelled', 'Cancelled', function (r) { return r.status === 'cancelled'; }]
+    ];
+    $('tabs').innerHTML = tabs.map(function (t) {
+      var n = S.rxs.filter(t[2]).length;
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + n + ')</button>';
+    }).join('');
+
+    var q = S.q.toLowerCase();
+    var fn = tabs.filter(function (t) { return t[0] === S.f; })[0][2];
+    var list = S.rxs.filter(function (r) {
+      if (!fn(r)) return false;
+      if (!q) return true;
+      var medNames = itemsOf(r.id).map(function (i) { return i.medicineName; }).join(' ');
+      var hay = [r.rxNo, r.patientName, r.patientPhone, r.patientCnic, r.doctorName, r.clinicName, r.diagnosis, medNames].join(' ').toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+
+    $('rows').innerHTML = list.map(function (r) {
+      var its = itemsOf(r.id);
+      var names = its.slice(0, 3).map(function (i) { return i.medicineName; }).join(', ') + (its.length > 3 ? ' +' + (its.length - 3) + ' more' : '');
+      var canDispense = (r.status === 'pending' || r.status === 'partial') && !Prescriptions.isExpired(r) && its.some(function (i) { return !!i.medicineId && Prescriptions.remainingUnits(i) > 0; });
+      var canEdit = r.status === 'pending';
+      var refLeft = Prescriptions.remainingRefills(r);
+      var refTxt = Number(r.refillsAllowed) > 0 ? (refLeft + ' / ' + r.refillsAllowed + ' left') : 'None';
+      return '<tr>' +
+        '<td><b>' + esc(r.rxNo) + '</b>' + (hasControlled(r.id) ? ' <span class="chip expired">Controlled</span>' : '') + '</td>' +
+        '<td>' + Utils.dateText(r.rxDate + 'T12:00:00') + (r.validUntil ? '<div class="small">Valid: ' + Utils.expiryText(r.validUntil) + '</div>' : '') + '</td>' +
+        '<td><b>' + esc(r.patientName) + '</b><div class="small">' + esc([r.patientAge, r.patientGender, r.patientPhone].filter(Boolean).join(' | ')) + '</div></td>' +
+        '<td>' + esc(r.doctorName) + (r.clinicName ? '<div class="small">' + esc(r.clinicName) + '</div>' : '') + '</td>' +
+        '<td>' + its.length + ' item' + (its.length === 1 ? '' : 's') + '<div class="small">' + esc(names) + '</div></td>' +
+        '<td>' + esc(refTxt) + '</td>' +
+        '<td>' + statusTag(r) + '</td>' +
+        '<td class="actions">' +
+          '<button class="btn btn-outline btn-sm" data-act="view" data-id="' + r.id + '">View</button>' +
+          (canDispense ? '<a class="btn btn-sm" href="../billing/pos.html?rx=' + r.id + '">Dispense</a>' : '') +
+          (canEdit ? '<button class="btn btn-outline btn-sm" data-act="edit" data-id="' + r.id + '">Edit</button>' : '') +
+        '</td></tr>';
+    }).join('');
+
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.rxs.length ? 'No prescriptions match your search or filter.' : 'No prescriptions recorded yet. Click "+ New Prescription" to add one.';
+  }
+
+  // ---------- Add / Edit form ----------
+  function lineHtml(it) {
+    it = it || {};
+    var medOpts = '<option value="">-- Select from store inventory --</option>' + S.meds.map(function (m) {
+      var tag = m.isControlled ? ' [Controlled]' : (m.requiresPrescription ? ' [Rx]' : '');
+      return '<option value="' + m.id + '"' + (it.medicineId === m.id ? ' selected' : '') + '>' + esc(m.name + (m.strength ? ' ' + m.strength : '') + tag) + '</option>';
+    }).join('');
+    var customVal = !it.medicineId && it.medicineName ? it.medicineName : '';
+    return '<div class="rx-line">' +
+      '<div class="rx-top">' +
+        '<select class="input" data-f="med" aria-label="Medicine">' + medOpts + '</select>' +
+        '<select class="input" data-f="soldAs" aria-label="Unit"><option value="pack"' + (it.soldAs !== 'loose' ? ' selected' : '') + '>Pack</option><option value="loose"' + (it.soldAs === 'loose' ? ' selected' : '') + '>Loose</option></select>' +
+        '<input class="input" data-f="qty" type="number" min="1" step="1" placeholder="Qty" aria-label="Quantity" value="' + esc(it.qty || 1) + '">' +
+        '<button type="button" class="x" data-f="rm" aria-label="Remove line">&times;</button>' +
+      '</div>' +
+      '<div class="rx-bot">' +
+        '<input class="input" data-f="custom" placeholder="Or type external medicine name" value="' + esc(customVal) + '"' + (it.medicineId ? ' style="display:none"' : '') + '>' +
+        '<input class="input" data-f="dosage" placeholder="Dosage (e.g. 1 tab, 5 ml)" value="' + esc(it.dosage || '') + '">' +
+        '<input class="input" data-f="freq" list="rxFreqList" placeholder="Frequency (e.g. BD, TDS)" value="' + esc(it.frequency || '') + '">' +
+        '<input class="input" data-f="dur" placeholder="Duration (e.g. 5 days)" value="' + esc(it.duration || '') + '">' +
+        '<input class="input" data-f="inst" placeholder="Instructions (e.g. After meals)" value="' + esc(it.instructions || '') + '">' +
+      '</div>' +
+      '<div class="rx-meta" data-meta></div>' +
+    '</div>';
+  }
+
+  function wireForm(f) {
+    f.closest('.modal').style.maxWidth = '880px';
+    var box = f.querySelector('[data-lines]');
+    function refreshRow(row) {
+      var sel = row.querySelector('[data-f=med]');
+      var soldAs = row.querySelector('[data-f=soldAs]');
+      var custom = row.querySelector('[data-f=custom]');
+      var meta = row.querySelector('[data-meta]');
+      var m = sel.value ? S.medById[sel.value] : null;
+      if (m) {
+        custom.style.display = 'none';
+        custom.value = '';
+        var canLoose = Stock.unitsPerPack(m) > 1 && m.allowLoose;
+        soldAs.options[0].textContent = m.packLabel || 'Pack';
+        soldAs.options[1].textContent = m.looseLabel || 'Loose';
+        soldAs.options[1].disabled = !canLoose;
+        if (!canLoose && soldAs.value === 'loose') soldAs.value = 'pack';
+        var rec = S.an.byMed[m.id];
+        var stockTxt = rec ? Utils.stockText(rec.sellable, m) : '0';
+        var badges = (m.isControlled ? '<span class="chip expired">Controlled</span>' : (m.requiresPrescription ? '<span class="chip soon">Rx</span>' : ''));
+        meta.innerHTML = badges + '<span>In stock: <b>' + esc(stockTxt) + '</b></span>' + (rec && rec.sellable <= 0 ? '<span class="chip low">Out of stock</span>' : '');
+      } else {
+        custom.style.display = '';
+        soldAs.options[0].textContent = 'Pack';
+        soldAs.options[1].textContent = 'Loose';
+        soldAs.options[1].disabled = false;
+        meta.innerHTML = '<span>Not linked to inventory — typed medicine will be recorded on Rx only.</span>';
+      }
+    }
+    function addRow(it) {
+      box.insertAdjacentHTML('beforeend', lineHtml(it));
+      refreshRow(box.lastElementChild);
+    }
+    if (!box.children.length) addRow();
+    else Array.prototype.forEach.call(box.children, refreshRow);
+
+    box.onchange = function (e) {
+      var row = e.target.closest('.rx-line');
+      if (row && e.target.dataset.f === 'med') refreshRow(row);
+    };
+    box.onclick = function (e) {
+      if (e.target.dataset.f !== 'rm') return;
+      e.target.closest('.rx-line').remove();
+      if (!box.children.length) addRow();
+    };
+    f.querySelector('[data-addrow]').onclick = function () {
+      addRow();
+      box.lastElementChild.querySelector('[data-f=med]').focus();
+    };
+    var custSel = f.elements.customerId;
+    if (custSel) {
+      custSel.onchange = function () {
+        var c = S.custById[this.value];
+        if (!c) return;
+        if (!f.elements.patientName.value.trim()) f.elements.patientName.value = c.name;
+        if (!f.elements.patientPhone.value.trim() && c.phone) f.elements.patientPhone.value = c.phone;
+      };
+    }
+  }
+
+  function openForm(rx) {
+    rx = rx || {};
+    var custOpts = '<option value="">Walk-in / not linked to customer</option>' + S.custs.map(function (c) {
+      return '<option value="' + c.id + '"' + (c.id === rx.customerId ? ' selected' : '') + '>' + esc(c.name + (c.phone ? ' (' + c.phone + ')' : '')) + '</option>';
+    }).join('');
+    var gOpts = ['', 'Male', 'Female', 'Other'].map(function (g) {
+      return '<option value="' + g + '"' + (g === (rx.patientGender || '') ? ' selected' : '') + '>' + (g || 'Select') + '</option>';
+    }).join('');
+    var lines = rx.id ? itemsOf(rx.id).map(lineHtml).join('') : '';
+
+    var html = '<datalist id="rxFreqList"><option value="OD (Once daily)"><option value="BD (Twice daily)"><option value="TDS (3 times daily)"><option value="QID (4 times daily)"><option value="HS (At bedtime)"><option value="SOS (As needed)"><option value="STAT (Immediately)"></datalist>' +
+      '<div class="form-grid">' +
+        '<div class="field full"><label>Link customer account (optional)</label><select class="input" name="customerId">' + custOpts + '</select></div>' +
+        '<div class="field"><label>Patient name *</label><input class="input" name="patientName" value="' + esc(rx.patientName || '') + '" placeholder="Full name"></div>' +
+        '<div class="field"><label>Phone</label><input class="input" name="patientPhone" value="' + esc(rx.patientPhone || '') + '" placeholder="03xx-xxxxxxx"></div>' +
+        '<div class="field"><label>Age</label><input class="input" name="patientAge" value="' + esc(rx.patientAge || '') + '" placeholder="e.g. 35 yrs"></div>' +
+        '<div class="field"><label>Gender</label><select class="input" name="patientGender">' + gOpts + '</select></div>' +
+        '<div class="field full"><label>Patient CNIC / ID (required if dispensing controlled drugs)</label><input class="input" name="patientCnic" value="' + esc(rx.patientCnic || '') + '" placeholder="e.g. 35302-1234567-1"></div>' +
+        '<h3>Doctor &amp; prescription details</h3>' +
+        '<div class="field"><label>Doctor name *</label><input class="input" name="doctorName" value="' + esc(rx.doctorName || '') + '" placeholder="e.g. Dr. Tariq Mahmood"></div>' +
+        '<div class="field"><label>PMDC / License no.</label><input class="input" name="doctorPmdc" value="' + esc(rx.doctorPmdc || '') + '" placeholder="e.g. 45812-P"></div>' +
+        '<div class="field"><label>Clinic / Hospital</label><input class="input" name="clinicName" value="' + esc(rx.clinicName || '') + '"></div>' +
+        '<div class="field"><label>Diagnosis / Complaint</label><input class="input" name="diagnosis" value="' + esc(rx.diagnosis || '') + '" placeholder="e.g. Fever, URTI"></div>' +
+        '<div class="field"><label>Prescription date *</label><input class="input" type="date" name="rxDate" value="' + esc(rx.rxDate || Utils.today()) + '"></div>' +
+        '<div class="field"><label>Valid until (optional)</label><input class="input" type="date" name="validUntil" value="' + esc(rx.validUntil || '') + '"></div>' +
+        '<div class="field"><label>Refills allowed</label><input class="input" type="number" min="0" step="1" name="refillsAllowed" value="' + esc(rx.refillsAllowed == null ? 0 : rx.refillsAllowed) + '"></div>' +
+        '<div class="field"><label>Notes</label><input class="input" name="notes" maxlength="250" value="' + esc(rx.notes || '') + '"></div>' +
+        '<h3>Prescribed medicines</h3>' +
+        '<div class="rx-lines" data-lines>' + lines + '</div>' +
+        '<div class="full"><button type="button" class="btn btn-outline btn-sm" data-addrow>+ Add another medicine</button></div>' +
+      '</div>';
+
+    UI.modal({
+      title: rx.id ? 'Edit ' + rx.rxNo : 'New Prescription',
+      submitText: rx.id ? 'Save changes' : 'Save prescription',
+      html: html,
+      onOpen: wireForm,
+      onSubmit: async function (f) {
+        var d = UI.formData(f), rows = [];
+        Array.prototype.forEach.call(f.querySelectorAll('.rx-line'), function (row) {
+          var medId = row.querySelector('[data-f=med]').value;
+          var custom = row.querySelector('[data-f=custom]').value.trim();
+          if (!medId && !custom) return;
+          rows.push({
+            medicineId: medId || null,
+            medicineName: custom,
+            soldAs: row.querySelector('[data-f=soldAs]').value,
+            qty: row.querySelector('[data-f=qty]').value,
+            dosage: row.querySelector('[data-f=dosage]').value,
+            frequency: row.querySelector('[data-f=freq]').value,
+            duration: row.querySelector('[data-f=dur]').value,
+            instructions: row.querySelector('[data-f=inst]').value
+          });
+        });
+        var saved = await Prescriptions.savePrescription({
+          id: rx.id || null,
+          customerId: d.customerId || null,
+          patientName: d.patientName,
+          patientAge: d.patientAge,
+          patientGender: d.patientGender,
+          patientPhone: d.patientPhone,
+          patientCnic: d.patientCnic,
+          doctorName: d.doctorName,
+          doctorPmdc: d.doctorPmdc,
+          clinicName: d.clinicName,
+          rxDate: d.rxDate,
+          validUntil: d.validUntil,
+          diagnosis: d.diagnosis,
+          notes: d.notes,
+          refillsAllowed: d.refillsAllowed,
+          userId: me ? me.id : '',
+          items: rows
+        });
+        UI.toast(rx.id ? saved.rxNo + ' updated' : 'Prescription saved as ' + saved.rxNo);
+        await load();
+      }
+    });
+  }
+
+  function printRx(rx) {
+    var its = itemsOf(rx.id);
+    var body = '<h2>Prescription: ' + esc(rx.rxNo) + '</h2>' +
+      '<div class="meta">' +
+        '<div><b>Patient:</b> ' + esc(rx.patientName) + (rx.patientAge || rx.patientGender ? ' (' + esc([rx.patientAge, rx.patientGender].filter(Boolean).join(', ')) + ')' : '') + '<br>' +
+        (rx.patientPhone ? '<b>Phone:</b> ' + esc(rx.patientPhone) + '<br>' : '') +
+        (rx.patientCnic ? '<b>CNIC:</b> ' + esc(rx.patientCnic) + '<br>' : '') +
+        (rx.diagnosis ? '<b>Diagnosis:</b> ' + esc(rx.diagnosis) : '') + '</div>' +
+        '<div><b>Doctor:</b> ' + esc(rx.doctorName) + (rx.doctorPmdc ? ' (PMDC: ' + esc(rx.doctorPmdc) + ')' : '') + '<br>' +
+        (rx.clinicName ? '<b>Clinic:</b> ' + esc(rx.clinicName) + '<br>' : '') +
+        '<b>Date:</b> ' + Utils.dateText(rx.rxDate + 'T12:00:00') + (rx.validUntil ? ' | <b>Valid until:</b> ' + Utils.expiryText(rx.validUntil) : '') + '<br>' +
+        '<b>Refills:</b> ' + (Number(rx.refillsUsed) || 0) + ' / ' + (Number(rx.refillsAllowed) || 0) + '</div>' +
+      '</div>' +
+      '<table><thead><tr><th>#</th><th>Medicine</th><th>Dosage</th><th>Frequency</th><th>Duration</th><th>Qty</th><th>Instructions</th></tr></thead><tbody>' +
+      its.map(function (it, i) {
+        var m = it.medicineId ? S.medById[it.medicineId] : null;
+        return '<tr><td>' + (i + 1) + '</td><td><b>' + esc(it.medicineName) + '</b></td><td>' + esc(it.dosage || '-') + '</td><td>' + esc(it.frequency || '-') + '</td><td>' + esc(it.duration || '-') + '</td><td>' + esc(Prescriptions.itemQtyText(it, m)) + '</td><td>' + esc(it.instructions || '-') + '</td></tr>';
+      }).join('') +
+      '</tbody></table>' + (rx.notes ? '<p style="margin-top:10px"><b>Notes:</b> ' + esc(rx.notes) + '</p>' : '');
+    Prescriptions.printDoc(rx.rxNo + ' - ' + rx.patientName, body, 'Status: ' + Prescriptions.statusLabel(rx.status));
+  }
+
+  function showRx(rx) {
+    var its = itemsOf(rx.id);
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><span>' + v + '</span></div>'; }
+    var html = kv('Status', statusTag(rx)) +
+      kv('Patient', '<b>' + esc(rx.patientName) + '</b>' + (rx.patientAge || rx.patientGender ? ' (' + esc([rx.patientAge, rx.patientGender].filter(Boolean).join(', ')) + ')' : '')) +
+      (rx.patientPhone ? kv('Phone', esc(rx.patientPhone)) : '') +
+      (rx.patientCnic ? kv('CNIC', esc(rx.patientCnic)) : '') +
+      kv('Doctor', esc(rx.doctorName) + (rx.doctorPmdc ? ' (PMDC: ' + esc(rx.doctorPmdc) + ')' : '')) +
+      (rx.clinicName ? kv('Clinic / Hospital', esc(rx.clinicName)) : '') +
+      kv('Rx Date', Utils.dateText(rx.rxDate + 'T12:00:00') + (rx.validUntil ? ' | Valid until ' + Utils.expiryText(rx.validUntil) : '')) +
+      (rx.diagnosis ? kv('Diagnosis', esc(rx.diagnosis)) : '') +
+      kv('Refills', (Number(rx.refillsUsed) || 0) + ' used of ' + (Number(rx.refillsAllowed) || 0) + ' allowed') +
+      (rx.notes ? kv('Notes', esc(rx.notes)) : '');
+
+    html += '<h3>Prescribed medicines</h3>' + its.map(function (it) {
+      var m = it.medicineId ? S.medById[it.medicineId] : null;
+      var rem = Prescriptions.remainingUnits(it);
+      var badges = (m && m.isControlled ? ' <span class="chip expired">Controlled</span>' : (m && m.requiresPrescription ? ' <span class="chip soon">Rx</span>' : ''));
+      var dispInfo = !m ? '<span class="small">External medicine (not in inventory)</span>' :
+        (rem <= 0 ? '<span class="chip">Dispensed</span>' : '<span class="small">Remaining: ' + esc(Utils.stockText(rem, m)) + '</span>');
+      return '<div class="list-row"><div class="grow"><b>' + esc(it.medicineName) + '</b>' + badges +
+        '<small>' + esc([it.dosage, it.frequency, it.duration, it.instructions].filter(Boolean).join(' | ') || 'No dosage note') + '</small></div>' +
+        '<div style="text-align:right"><b>' + esc(Prescriptions.itemQtyText(it, m)) + '</b><div>' + dispInfo + '</div></div></div>';
+    }).join('');
+
+    var sales = (rx.saleIds || []).map(function (sid) { return S.salesById[sid]; }).filter(Boolean);
+    if (sales.length) {
+      html += '<h3>Linked invoices</h3>' + sales.map(function (s) {
+        return '<div class="list-row"><div class="grow"><b>' + esc(s.invoice) + '</b><small>' + Utils.dateText(s.date) + ' ' + Utils.timeText(s.date) + '</small></div><b>' + Utils.rs(s.total) + '</b></div>';
+      }).join('');
+    }
+
+    var extra = [{ text: 'Print Rx', onClick: function () { printRx(rx); } }];
+    var expired = Prescriptions.isExpired(rx);
+    var canDispense = (rx.status === 'pending' || rx.status === 'partial') && !expired && its.some(function (i) { return !!i.medicineId && Prescriptions.remainingUnits(i) > 0; });
+    if (canDispense) extra.unshift({ text: 'Dispense in POS', cls: '', onClick: function () { location.href = '../billing/pos.html?rx=' + rx.id; } });
+    if (rx.status === 'dispensed' && !expired && Prescriptions.remainingRefills(rx) > 0) {
+      extra.unshift({ text: 'Start Refill (' + Prescriptions.remainingRefills(rx) + ' left)', cls: '', onClick: async function () {
+        try { await Prescriptions.useRefill(rx.id); UI.toast('Refill opened for ' + rx.rxNo); await load(); } catch (e) { UI.toast(e.message, true); }
+      } });
+    }
+    if (rx.status === 'pending') extra.push({ text: 'Edit', onClick: function () { openForm(rx); } });
+    if (rx.status === 'pending' || rx.status === 'partial') {
+      extra.push({ text: 'Cancel Rx', cls: 'btn-danger', onClick: async function () {
+        if (!(await UI.confirm('Cancel prescription ' + rx.rxNo + '?', 'Cancel Rx'))) return;
+        await DB.update('prescriptions', rx.id, { status: 'cancelled' });
+        UI.toast(rx.rxNo + ' cancelled'); await load();
+      } });
+    }
+    if (isOwner && (rx.status === 'pending' || rx.status === 'cancelled') && !(rx.saleIds && rx.saleIds.length)) {
+      extra.push({ text: 'Delete', cls: 'btn-danger', onClick: async function () {
+        if (!(await UI.confirm('Delete prescription ' + rx.rxNo + ' permanently?', 'Delete'))) return;
+        await DB.removeWhere('prescriptionItems', function (x) { return x.prescriptionId === rx.id; });
+        await DB.remove('prescriptions', rx.id);
+        UI.toast(rx.rxNo + ' deleted'); await load();
+      } });
+    }
+
+    var modal = UI.modal({ title: rx.rxNo + ' - ' + rx.patientName, html: html, extra: extra });
+    modal.closest('.modal').style.maxWidth = '680px';
+  }
+
+  $('add').onclick = function () { openForm(null); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  $('rows').onclick = function (e) {
+    var b = e.target.closest('button[data-act]'); if (!b) return;
+    var rx = findRx(b.dataset.id); if (!rx) return;
+    if (b.dataset.act === 'view') showRx(rx); else openForm(rx);
+  };
+  await load();
+})();
+</script>
+</body></html>

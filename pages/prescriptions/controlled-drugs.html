@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Controlled Drugs - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="controlled-drugs" data-title="Controlled Drugs">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Controlled Drugs Register</h1><p>Schedule &amp; narcotic drug dispensing log with patient CNIC, prescribing doctor, batch, and invoice traceability.</p></div>
+    <div>
+      <button class="btn btn-outline" id="printReg">Print Register</button>
+      <button class="btn" id="add">+ Add Entry</button>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card kpi primary"><small>Entries this month</small><b id="kMonth">0</b></div>
+    <div class="card kpi"><small>Controlled medicines</small><b id="kMeds">0</b></div>
+    <div class="card kpi"><small>POS auto-logged</small><b id="kPos">0</b></div>
+    <div class="card kpi"><small>Total register entries</small><b id="kTotal">0</b></div>
+  </div>
+  <div class="tabs" id="viewTabs">
+    <button type="button" class="tab on" data-v="register">Dispensing Register</button>
+    <button type="button" class="tab" data-v="medicines">Controlled Medicines (<span id="mCount">0</span>)</button>
+  </div>
+  <div class="card" id="regCard">
+    <div class="toolbar">
+      <select class="input" id="period" style="max-width:170px">
+        <option value="month">This month</option>
+        <option value="today">Today</option>
+        <option value="week">Last 7 days</option>
+        <option value="all">All time</option>
+        <option value="custom">Choose dates</option>
+      </select>
+      <span id="dates" style="display:none">
+        <input class="input" type="date" id="from" style="max-width:155px;display:inline-block"> to
+        <input class="input" type="date" id="to" style="max-width:155px;display:inline-block">
+      </span>
+      <select class="input" id="medFilter" style="max-width:220px"><option value="">All controlled medicines</option></select>
+      <input class="input" id="q" placeholder="Search patient, CNIC, doctor, Rx # or invoice">
+    </div>
+    <div id="summary" class="small" style="margin-bottom:8px"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Date</th><th>Medicine &amp; Batch</th><th>Qty</th><th>Patient &amp; CNIC</th><th>Doctor</th><th>Rx / Invoice</th><th>By</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div id="empty" class="empty"></div>
+  </div>
+  <div class="card" id="medCard" style="display:none">
+    <div class="page-head" style="margin-bottom:8px">
+      <div><h2>Controlled / Schedule Medicines</h2><p class="small">Sales of these medicines on New Sale (POS) automatically require patient &amp; doctor details and create a register entry.</p></div>
+      <button class="btn btn-outline btn-sm" id="markMed">+ Mark a Medicine as Controlled</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Medicine</th><th>Generic / Salt</th><th>Current Stock</th><th>Price</th><th>Entries</th><th></th></tr></thead>
+        <tbody id="medRows"></tbody>
+      </table>
+    </div>
+    <div id="medEmpty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/prescriptions.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var me = await Auth.current(), isOwner = !!me && me.role === 'owner';
+  var S = { logs: [], meds: [], ctrlMeds: [], medById: {}, batches: [], rxs: [], users: {}, an: null, period: 'month', from: '', to: '', medId: '', q: '', view: 'register' };
+
+  async function load() {
+    var near = Number(await DB.getSetting('nearExpiryDays', 30)) || 30;
+    S.logs = (await DB.all('controlledDrugLogs')).sort(function (a, b) {
+      return String(b.entryDate || b.createdAt).localeCompare(String(a.entryDate || a.createdAt)) || String(b.createdAt).localeCompare(String(a.createdAt));
+    });
+    S.meds = (await DB.all('medicines')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.medById = {}; S.meds.forEach(function (m) { S.medById[m.id] = m; });
+    S.ctrlMeds = S.meds.filter(function (m) { return !!m.isControlled; });
+    S.batches = await DB.all('batches');
+    S.an = Stock.analyze(S.meds, S.batches, near);
+    S.rxs = (await DB.all('prescriptions')).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+
+    var curMed = S.medId;
+    $('medFilter').innerHTML = '<option value="">All controlled medicines</option>' + S.ctrlMeds.map(function (m) {
+      return '<option value="' + m.id + '"' + (m.id === curMed ? ' selected' : '') + '>' + esc(m.name) + '</option>';
+    }).join('');
+    render();
+  }
+
+  function inRange(l) {
+    var k = l.entryDate || Utils.dateKey(l.createdAt), now = new Date(), t = Utils.dateKey(now);
+    if (S.period === 'today') return k === t;
+    if (S.period === 'week') { var w = new Date(now); w.setDate(w.getDate() - 6); return k >= Utils.dateKey(w) && k <= t; }
+    if (S.period === 'month') return k.slice(0, 7) === t.slice(0, 7);
+    if (S.period === 'custom') return (!S.from || k >= S.from) && (!S.to || k <= S.to);
+    return true;
+  }
+
+  function filteredLogs() {
+    var q = S.q.toLowerCase();
+    return S.logs.filter(function (l) {
+      if (!inRange(l)) return false;
+      if (S.medId && l.medicineId !== S.medId) return false;
+      if (!q) return true;
+      var hay = [l.medicineName, l.batchNo, l.patientName, l.patientCnic, l.patientPhone, l.doctorName, l.doctorPmdc, l.rxNo, l.invoice].join(' ').toLowerCase();
+      return hay.indexOf(q) >= 0;
+    });
+  }
+
+  function qtyLabel(l) {
+    var m = S.medById[l.medicineId];
+    if (m) return Utils.stockText(l.qtyUnits, m);
+    return (l.qty || l.qtyUnits) + ' ' + (l.soldAs === 'loose' ? 'Unit(s)' : 'Pack(s)');
+  }
+
+  function render() {
+    var thisMonth = Utils.today().slice(0, 7);
+    $('kMonth').textContent = S.logs.filter(function (l) { return (l.entryDate || Utils.dateKey(l.createdAt)).slice(0, 7) === thisMonth; }).length;
+    $('kMeds').textContent = S.ctrlMeds.length;
+    $('mCount').textContent = S.ctrlMeds.length;
+    $('kPos').textContent = S.logs.filter(function (l) { return l.entryType === 'dispense'; }).length;
+    $('kTotal').textContent = S.logs.length;
+
+    $('regCard').style.display = S.view === 'register' ? '' : 'none';
+    $('medCard').style.display = S.view === 'medicines' ? '' : 'none';
+
+    var list = filteredLogs();
+    $('summary').textContent = list.length ? list.length + ' register entr' + (list.length === 1 ? 'y' : 'ies') + ' shown' : '';
+    $('rows').innerHTML = list.map(function (l) {
+      var ref = [l.rxNo ? 'Rx: ' + l.rxNo : '', l.invoice ? 'Inv: ' + l.invoice : ''].filter(Boolean).join(' | ');
+      return '<tr>' +
+        '<td>' + Utils.dateText((l.entryDate || Utils.dateKey(l.createdAt)) + 'T12:00:00') + '<div class="small">' + (l.entryType === 'dispense' ? 'POS Sale' : 'Manual') + '</div></td>' +
+        '<td><b>' + esc(l.medicineName) + '</b><div class="small">' + (l.batchNo ? 'Batch ' + esc(l.batchNo) : 'Batch -') + '</div></td>' +
+        '<td><b>' + esc(qtyLabel(l)) + '</b></td>' +
+        '<td><b>' + esc(l.patientName) + '</b><div class="small">' + esc([l.patientCnic ? 'CNIC: ' + l.patientCnic : 'CNIC missing', l.patientPhone].filter(Boolean).join(' | ')) + '</div></td>' +
+        '<td>' + esc(l.doctorName || '-') + (l.doctorPmdc ? '<div class="small">PMDC: ' + esc(l.doctorPmdc) + '</div>' : '') + '</td>' +
+        '<td>' + esc(ref || '-') + '</td>' +
+        '<td>' + esc(S.users[l.userId] || '-') + '</td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-view="' + l.id + '">View</button></td>' +
+      '</tr>';
+    }).join('');
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.logs.length ? 'No entries match your filter.' : 'No controlled drug entries yet. Dispensing a controlled medicine in New Sale or clicking "+ Add Entry" logs it here.';
+
+    $('medRows').innerHTML = S.ctrlMeds.map(function (m) {
+      var rec = S.an.byMed[m.id] || { sellable: 0 };
+      var cnt = S.logs.filter(function (l) { return l.medicineId === m.id; }).length;
+      return '<tr><td><b>' + esc(m.name) + '</b> <span class="chip expired">Controlled</span><div class="small">' + esc([m.strength, m.manufacturer].filter(Boolean).join(' | ')) + '</div></td>' +
+        '<td>' + esc(m.generic || '-') + '</td>' +
+        '<td>' + esc(Utils.stockText(rec.sellable, m)) + '</td>' +
+        '<td>' + Utils.rs(m.salePrice) + '</td>' +
+        '<td>' + cnt + '</td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-unmark="' + m.id + '">Remove flag</button></td></tr>';
+    }).join('');
+    $('medEmpty').style.display = S.ctrlMeds.length ? 'none' : 'block';
+    $('medEmpty').textContent = 'No medicines are marked as controlled yet. Click "+ Mark a Medicine as Controlled" or edit a medicine in Inventory.';
+  }
+
+  function showLog(id) {
+    var l = S.logs.filter(function (x) { return x.id === id; })[0];
+    if (!l) return;
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><span>' + esc(v || '-') + '</span></div>'; }
+    var html = kv('Entry date', Utils.dateText((l.entryDate || Utils.dateKey(l.createdAt)) + 'T12:00:00')) +
+      kv('Source', l.entryType === 'dispense' ? 'Automatic from POS sale' : 'Manual register entry') +
+      kv('Medicine', l.medicineName) +
+      kv('Batch no.', l.batchNo) +
+      kv('Quantity dispensed', qtyLabel(l)) +
+      kv('Patient name', l.patientName) +
+      kv('Patient CNIC / ID', l.patientCnic) +
+      kv('Patient phone', l.patientPhone) +
+      kv('Patient address', l.patientAddress) +
+      kv('Doctor name', l.doctorName) +
+      kv('Doctor PMDC no.', l.doctorPmdc) +
+      kv('Prescription (Rx #)', l.rxNo) +
+      kv('Invoice no.', l.invoice) +
+      kv('Logged by', S.users[l.userId] || '-') +
+      kv('Notes', l.notes);
+    var extra = [];
+    if (isOwner && l.entryType === 'manual') {
+      extra.push({ text: 'Delete entry', cls: 'btn-danger', onClick: async function () {
+        if (!(await UI.confirm('Delete this manual controlled drug register entry?', 'Delete'))) return;
+        await DB.remove('controlledDrugLogs', l.id);
+        UI.toast('Register entry deleted'); await load();
+      } });
+    }
+    UI.modal({ title: 'Controlled Drug Log', html: html, extra: extra });
+  }
+
+  function addEntryForm() {
+    var meds = S.ctrlMeds.length ? S.ctrlMeds : S.meds;
+    if (!meds.length) {
+      UI.modal({ title: 'Add medicine first', html: '<p>There are no medicines in the store yet. Add a medicine in Inventory first.</p>',
+        extra: [{ text: 'Go to Medicines', onClick: function () { location.href = '../inventory/medicines.html'; } }] });
+      return;
+    }
+    var medOpts = '<option value="">Select medicine *</option>' + meds.map(function (m) {
+      return '<option value="' + m.id + '">' + esc(m.name + (m.strength ? ' ' + m.strength : '') + (m.isControlled ? '' : ' (not marked controlled)')) + '</option>';
+    }).join('');
+    var rxOpts = '<option value="">None / Walk-in Rx</option>' + S.rxs.slice(0, 40).map(function (r) {
+      return '<option value="' + r.id + '">' + esc(r.rxNo + ' - ' + r.patientName + ' (' + r.doctorName + ')') + '</option>';
+    }).join('');
+
+    var html = '<div class="form-grid">' +
+      '<div class="field full"><label>Medicine *</label><select class="input" name="medicineId">' + medOpts + '</select></div>' +
+      '<div class="field"><label>Batch (optional)</label><select class="input" name="batchId"><option value="">Select batch</option></select></div>' +
+      '<div class="field"><label>Entry date *</label><input class="input" type="date" name="entryDate" value="' + Utils.today() + '"></div>' +
+      '<div class="field"><label>Sold as</label><select class="input" name="soldAs"><option value="pack">Pack</option><option value="loose">Loose</option></select></div>' +
+      '<div class="field"><label>Quantity *</label><input class="input" type="number" min="1" step="1" name="qty" value="1"></div>' +
+      '<div class="field full"><label>Link existing prescription (optional)</label><select class="input" name="prescriptionId">' + rxOpts + '</select></div>' +
+      '<div class="field"><label>Patient name *</label><input class="input" name="patientName" placeholder="Full name"></div>' +
+      '<div class="field"><label>Patient CNIC / ID *</label><input class="input" name="patientCnic" placeholder="e.g. 35302-1234567-1"></div>' +
+      '<div class="field"><label>Patient phone</label><input class="input" name="patientPhone" placeholder="03xx-xxxxxxx"></div>' +
+      '<div class="field"><label>Patient address</label><input class="input" name="patientAddress"></div>' +
+      '<div class="field"><label>Prescribing doctor *</label><input class="input" name="doctorName" placeholder="e.g. Dr. Tariq Mahmood"></div>' +
+      '<div class="field"><label>Doctor PMDC / Reg no.</label><input class="input" name="doctorPmdc"></div>' +
+      '<div class="field"><label>Rx # (if not linked above)</label><input class="input" name="rxNo" placeholder="e.g. RX-5001"></div>' +
+      '<div class="field"><label>Invoice # (optional)</label><input class="input" name="invoice" placeholder="e.g. INV-1001"></div>' +
+      '<div class="field full"><label>Notes</label><input class="input" name="notes" maxlength="200"></div>' +
+    '</div>';
+
+    UI.modal({
+      title: 'Add Controlled Drug Register Entry',
+      submitText: 'Save entry',
+      html: html,
+      onOpen: function (f) {
+        f.closest('.modal').style.maxWidth = '720px';
+        var mSel = f.elements.medicineId, bSel = f.elements.batchId, sSel = f.elements.soldAs, rxSel = f.elements.prescriptionId;
+        mSel.onchange = function () {
+          var m = S.medById[this.value];
+          var bs = S.batches.filter(function (b) { return b.medicineId === mSel.value; });
+          bSel.innerHTML = '<option value="">Select batch</option>' + bs.map(function (b) {
+            return '<option value="' + b.id + '">' + esc((b.batchNo || 'No batch') + ' (Exp: ' + Utils.expiryText(b.expiry) + ')') + '</option>';
+          }).join('');
+          if (m) {
+            var canLoose = Stock.unitsPerPack(m) > 1 && m.allowLoose;
+            sSel.options[0].textContent = m.packLabel || 'Pack';
+            sSel.options[1].textContent = m.looseLabel || 'Loose';
+            sSel.options[1].disabled = !canLoose;
+            if (!canLoose) sSel.value = 'pack';
+          }
+        };
+        rxSel.onchange = function () {
+          var r = S.rxs.filter(function (x) { return x.id === this.value; }.bind(this))[0];
+          if (!r) return;
+          if (!f.elements.patientName.value.trim()) f.elements.patientName.value = r.patientName || '';
+          if (!f.elements.patientCnic.value.trim()) f.elements.patientCnic.value = r.patientCnic || '';
+          if (!f.elements.patientPhone.value.trim()) f.elements.patientPhone.value = r.patientPhone || '';
+          if (!f.elements.doctorName.value.trim()) f.elements.doctorName.value = r.doctorName || '';
+          if (!f.elements.doctorPmdc.value.trim()) f.elements.doctorPmdc.value = r.doctorPmdc || '';
+        };
+      },
+      onSubmit: async function (f) {
+        var d = UI.formData(f);
+        await Prescriptions.addControlledLog({
+          medicineId: d.medicineId,
+          batchId: d.batchId || null,
+          entryDate: d.entryDate,
+          soldAs: d.soldAs,
+          qty: d.qty,
+          prescriptionId: d.prescriptionId || null,
+          rxNo: d.rxNo,
+          invoice: d.invoice,
+          patientName: d.patientName,
+          patientCnic: d.patientCnic,
+          patientPhone: d.patientPhone,
+          patientAddress: d.patientAddress,
+          doctorName: d.doctorName,
+          doctorPmdc: d.doctorPmdc,
+          notes: d.notes,
+          userId: me ? me.id : ''
+        });
+        UI.toast('Controlled drug entry recorded');
+        await load();
+      }
+    });
+  }
+
+  function markMedicineForm() {
+    var avail = S.meds.filter(function (m) { return !m.isControlled; });
+    if (!avail.length) return UI.toast('All medicines are already marked as controlled.');
+    var opts = '<option value="">Select medicine</option>' + avail.map(function (m) {
+      return '<option value="' + m.id + '">' + esc(m.name + (m.generic ? ' (' + m.generic + ')' : '')) + '</option>';
+    }).join('');
+    UI.modal({
+      title: 'Mark Medicine as Controlled',
+      submitText: 'Mark as controlled',
+      html: '<div class="field"><label>Medicine *</label><select class="input" name="medicineId">' + opts + '</select></div>' +
+        '<p class="small">Once marked, every sale of this medicine on New Sale (POS) will ask for patient &amp; doctor details and log automatically into this register.</p>',
+      onSubmit: async function (f) {
+        var id = UI.formData(f).medicineId;
+        if (!id) throw new Error('Please select a medicine.');
+        await DB.update('medicines', id, { isControlled: true, requiresPrescription: true });
+        UI.toast('Medicine marked as controlled');
+        await load();
+      }
+    });
+  }
+
+  function printRegister() {
+    var list = filteredLogs();
+    if (!list.length) return UI.toast('Nothing to print in the current filter.', true);
+    var body = '<h2>Controlled Drugs Dispensing Register</h2>' +
+      '<p><b>Entries:</b> ' + list.length + ' | <b>Printed:</b> ' + Utils.dateText(new Date().toISOString()) + '</p>' +
+      '<table><thead><tr><th>#</th><th>Date</th><th>Medicine / Batch</th><th>Qty</th><th>Patient &amp; CNIC</th><th>Prescribing Doctor</th><th>Rx / Invoice</th><th>Staff</th></tr></thead><tbody>' +
+      list.map(function (l, i) {
+        return '<tr><td>' + (i + 1) + '</td><td>' + Utils.dateText((l.entryDate || Utils.dateKey(l.createdAt)) + 'T12:00:00') + '</td>' +
+          '<td><b>' + esc(l.medicineName) + '</b><br>' + esc(l.batchNo || '-') + '</td>' +
+          '<td>' + esc(qtyLabel(l)) + '</td>' +
+          '<td>' + esc(l.patientName) + '<br>CNIC: ' + esc(l.patientCnic || '-') + (l.patientPhone ? '<br>' + esc(l.patientPhone) : '') + '</td>' +
+          '<td>' + esc(l.doctorName || '-') + (l.doctorPmdc ? '<br>PMDC: ' + esc(l.doctorPmdc) : '') + '</td>' +
+          '<td>' + esc([l.rxNo, l.invoice].filter(Boolean).join(' / ') || '-') + '</td>' +
+          '<td>' + esc(S.users[l.userId] || '-') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+    Prescriptions.printDoc('Controlled Drugs Register', body, 'Maintained under pharmacy controlled/schedule drug dispensing records.');
+  }
+
+  $('add').onclick = addEntryForm;
+  $('printReg').onclick = printRegister;
+  $('markMed').onclick = markMedicineForm;
+  $('viewTabs').onclick = function (e) {
+    var b = e.target.closest('[data-v]'); if (!b) return;
+    S.view = b.dataset.v;
+    Array.prototype.forEach.call($('viewTabs').children, function (t) { t.classList.toggle('on', t.dataset.v === S.view); });
+    render();
+  };
+  $('period').onchange = function () { S.period = this.value; $('dates').style.display = this.value === 'custom' ? '' : 'none'; render(); };
+  $('from').onchange = function () { S.from = this.value; render(); };
+  $('to').onchange = function () { S.to = this.value; render(); };
+  $('medFilter').onchange = function () { S.medId = this.value; render(); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('rows').onclick = function (e) { var b = e.target.closest('[data-view]'); if (b) showLog(b.dataset.view); };
+  $('medRows').onclick = async function (e) {
+    var b = e.target.closest('[data-unmark]'); if (!b) return;
+    var m = S.medById[b.dataset.unmark]; if (!m) return;
+    if (!(await UI.confirm('Remove controlled drug flag from "' + m.name + '"?', 'Remove flag'))) return;
+    await DB.update('medicines', m.id, { isControlled: false });
+    UI.toast('Controlled flag removed'); await load();
+  };
+  await load();
+})();
+</script>
+</body></html>

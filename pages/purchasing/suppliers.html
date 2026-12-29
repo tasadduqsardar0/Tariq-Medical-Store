@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Suppliers - Tariq Medical Store</title>
+<script>
+/* Shows any problem on the screen so it can be fixed quickly */
+(function () {
+  function show(t) {
+    var d = document.createElement('div');
+    d.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#fdecec;border:1px solid #e5484d;color:#8a1c20;padding:10px 14px;border-radius:8px;font:13px Arial,sans-serif';
+    d.textContent = 'Problem: ' + t + '  (please send this message to Claude)';
+    (document.body || document.documentElement).appendChild(d);
+  }
+  window.addEventListener('error', function (e) {
+    if (e.target && e.target !== window && (e.target.src || e.target.href)) show('this file was not found: ' + (e.target.src || e.target.href).split('/pages/').pop().replace('file:///', ''));
+    else show(e.message + ' [' + String(e.filename || '').split('/').pop() + ' line ' + e.lineno + ']');
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) { show(String((e.reason && e.reason.message) || e.reason)); });
+})();
+</script>
+</head>
+<body data-root="../../" data-page="suppliers" data-title="Suppliers">
+<main id="page-content">
+  <div class="page-head"><div><h1>Suppliers</h1><p>Companies and distributors you buy medicines from, and how much you owe them.</p></div><button class="btn" id="add">+ Add Supplier</button></div>
+  <div class="grid">
+    <div class="card kpi"><small>Suppliers</small><b id="kCount">0</b></div>
+    <div class="card kpi primary"><small>You owe suppliers</small><b id="kOwed">Rs 0</b></div>
+  </div>
+  <div class="card">
+    <div class="toolbar"><input class="input" id="q" placeholder="Search by name, company, phone or city"><div class="tabs" id="tabs" style="margin:0"></div></div>
+    <div class="table-wrap"><table><thead><tr><th>Supplier</th><th>Phone</th><th>City</th><th>You owe</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+  <div class="small" id="ver" style="margin-top:14px">Page version: 3</div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/purchasing.js"></script>
+<script>
+(async function () {
+  if (typeof Purchasing === 'undefined') {
+    document.getElementById('page-content').insertAdjacentHTML('afterbegin', '<div class="notice"><b>One file is missing.</b> Please put <b>purchasing.js</b> inside the <b>js/modules</b> folder, then refresh this page.</div>');
+    return;
+  }
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var me = await Auth.current();
+  var S = { list: [], bal: {}, q: '', f: 'all' };
+  function byId(id) { return S.list.filter(function (s) { return s.id === id; })[0]; }
+  function owed(s) { return (S.bal[s.id] || { owed: 0 }).owed; }
+  async function load() {
+    S.list = (await DB.all('suppliers')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.bal = await Purchasing.balances(); render();
+  }
+  function render() {
+    var q = S.q.toLowerCase();
+    var tabs = [['all', 'All', function () { return true; }], ['owed', 'We owe money', function (s) { return owed(s) > 0; }],
+                ['inactive', 'Inactive', function (s) { return s.active === false; }]];
+    $('tabs').innerHTML = tabs.map(function (t) {
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + S.list.filter(t[2]).length + ')</button>';
+    }).join('');
+    var fn = tabs.filter(function (t) { return t[0] === S.f; })[0][2];
+    var list = S.list.filter(function (s) {
+      return fn(s) && (!q || [s.name, s.company, s.phone, s.city].join(' ').toLowerCase().indexOf(q) >= 0);
+    });
+    var total = 0; S.list.forEach(function (s) { total += Math.max(0, owed(s)); });
+    $('kCount').textContent = S.list.length; $('kOwed').textContent = rs(total);
+    $('rows').innerHTML = list.map(function (s) {
+      var o = owed(s);
+      return '<tr><td><b>' + esc(s.name) + '</b>' + (s.company ? '<div class="small">' + esc(s.company) + '</div>' : '') + '</td><td>' + esc(s.phone || '-') + '</td><td>' + esc(s.city || '-') + '</td>' +
+        '<td>' + (o > 0 ? '<b>' + rs(o) + '</b>' : o < 0 ? rs(-o) + ' <span class="small">(advance)</span>' : '-') + '</td>' +
+        '<td>' + (s.active === false ? '<span class="chip expired">Inactive</span>' : '<span class="chip">Active</span>') + '</td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-act="view" data-id="' + s.id + '">View</button>' +
+        '<button class="btn btn-outline btn-sm" data-act="edit" data-id="' + s.id + '">Edit</button>' +
+        '<button class="btn btn-danger btn-sm" data-act="del" data-id="' + s.id + '">Delete</button></td></tr>';
+    }).join('');
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.list.length ? 'No suppliers match your search or filter.' : 'No suppliers yet. Click "+ Add Supplier" to add your first one.';
+  }
+  function inp(label, name, val, extra, cls) {
+    return '<div class="field ' + (cls || '') + '"><label>' + label + '</label><input class="input" name="' + name + '" value="' + esc(val == null ? '' : val) + '" ' + (extra || '') + '></div>';
+  }
+  function form(s) {
+    s = s || {};
+    UI.modal({ title: s.id ? 'Edit Supplier' : 'Add Supplier', submitText: s.id ? 'Save changes' : 'Save supplier',
+      html: '<div class="form-grid">' + inp('Supplier name *', 'name', s.name, 'maxlength="80"') + inp('Company / distributor', 'company', s.company, 'maxlength="80"') +
+        inp('Phone', 'phone', s.phone, 'maxlength="30" inputmode="tel"') + inp('City', 'city', s.city, 'maxlength="60"') +
+        inp('Address', 'address', s.address, 'maxlength="160"', 'full') + inp('Notes', 'notes', s.notes, 'maxlength="300"', 'full') +
+        (s.id ? '<div class="check full"><input type="checkbox" name="active" id="act"' + (s.active === false ? '' : ' checked') + '><label for="act" style="margin:0">Active supplier (untick if you no longer buy from them)</label></div>' : '') + '</div>',
+      onSubmit: async function (f) {
+        var d = UI.formData(f);
+        if (!d.name) throw new Error('Please enter the supplier name.');
+        var dup = S.list.some(function (x) { return x.id !== s.id && x.name.toLowerCase() === d.name.toLowerCase(); });
+        if (dup) throw new Error('A supplier with this name already exists.');
+        var rec = { name: d.name, company: d.company, phone: d.phone, city: d.city, address: d.address, notes: d.notes, active: s.id ? d.active : true };
+        if (s.id) await DB.update('suppliers', s.id, rec); else await DB.add('suppliers', rec);
+        UI.toast(s.id ? 'Supplier updated' : 'Supplier added'); await load();
+      } });
+  }
+  // Supplier details with money summary and recent payments
+  async function view(s) {
+    var b = await Purchasing.balanceOf(s.id);
+    var pays = (await DB.find('supplierPayments', function (p) { return p.supplierId === s.id; })).sort(function (a, c) { return String(c.createdAt).localeCompare(String(a.createdAt)); });
+    function kv(a, v) { return '<div class="kv"><span>' + a + '</span><span>' + v + '</span></div>'; }
+    var h = kv('Company', esc(s.company || '-')) + kv('Phone', esc(s.phone || '-')) + kv('City', esc(s.city || '-')) + kv('Address', esc(s.address || '-')) + (s.notes ? kv('Notes', esc(s.notes)) : '') +
+      '<h3>Money</h3>' + kv('Goods received', rs(b.bought)) + kv('Returned to supplier', rs(b.returned)) + kv('Paid so far', rs(b.paid)) +
+      kv('<b>You owe</b>', '<b>' + (b.owed >= 0 ? rs(b.owed) : rs(-b.owed) + ' advance') + '</b>') + '<h3>Recent payments</h3>' +
+      (pays.length ? pays.slice(0, 8).map(function (p) { return kv(Utils.dateText(p.createdAt) + ' &middot; ' + esc(p.method) + (p.note ? ' &middot; ' + esc(p.note) : ''), rs(p.amount)); }).join('') : '<div class="small">No payments yet.</div>');
+    UI.modal({ title: s.name, html: h, extra: [
+      { text: 'New purchase order', onClick: function () { location.href = 'purchase-orders.html?supplier=' + s.id + '&add=1'; } },
+      { text: 'Pay supplier', cls: 'go', onClick: function () { pay(s, b.owed); } }] });
+  }
+  function pay(s, owedNow) {
+    if (!(owedNow > 0)) return UI.toast('You do not owe this supplier anything right now.', true);
+    UI.modal({ title: 'Pay ' + s.name, submitText: 'Save payment',
+      html: '<p>You owe <b>' + rs(owedNow) + '</b> to this supplier.</p><div class="form-grid">' + inp('Amount (Rs) *', 'amount', owedNow, 'type="number" min="0.01" step="0.01"') +
+        '<div class="field"><label>Paid by</label><select class="input" name="method"><option value="cash">Cash</option><option value="bank">Bank transfer</option><option value="other">Other</option></select></div>' +
+        inp('Date', 'paidOn', Utils.today(), 'type="date"') + inp('Note (bill no., cheque no.)', 'note', '', 'maxlength="120"') + '</div>',
+      onSubmit: async function (f) {
+        var d = UI.formData(f), amt = Math.round(Number(d.amount) * 100) / 100;
+        if (!(amt > 0)) throw new Error('Please enter the amount.');
+        if (amt > owedNow + 0.005) throw new Error('You owe only ' + rs(owedNow) + ', so the payment cannot be more than that.');
+        if (!d.paidOn || d.paidOn > Utils.today()) throw new Error('Please choose today or an earlier date.');
+        await DB.add('supplierPayments', { supplierId: s.id, amount: amt, method: d.method, paidOn: d.paidOn, note: d.note, userId: me.id });
+        UI.toast('Payment saved: ' + rs(amt)); await load();
+      } });
+  }
+  $('add').onclick = function () { form(); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  $('rows').onclick = async function (e) {
+    var btn = e.target.closest('button[data-act]'); if (!btn) return;
+    var s = byId(btn.dataset.id); if (!s) return;
+    if (btn.dataset.act === 'view') return view(s);
+    if (btn.dataset.act === 'edit') return form(s);
+    var used = ['purchaseOrders', 'goodsReceived', 'supplierPayments', 'purchaseReturns'];
+    for (var i = 0; i < used.length; i++) {
+      if ((await DB.all(used[i])).some(function (x) { return x.supplierId === s.id; }))
+        return UI.toast('This supplier has orders or payments, so it cannot be deleted. Edit it and untick "Active" instead.', true);
+    }
+    if (await UI.confirm('Delete supplier "' + s.name + '"?')) { await DB.remove('suppliers', s.id); UI.toast('Supplier deleted'); await load(); }
+  };
+  await load();
+})();
+</script>
+</body></html>

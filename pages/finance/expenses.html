@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Expenses - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="expenses" data-title="Expenses">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Expenses</h1><p>Track rent, electricity, salaries and other store operating expenses.</p></div>
+    <button class="btn" id="add">+ Add Expense</button>
+  </div>
+  <div class="grid">
+    <div class="card kpi primary"><small id="kPeriodLabel">This month</small><b id="kPeriod">Rs 0</b><small id="kCount">0 expenses</small></div>
+    <div class="card kpi"><small>Today</small><b id="kToday">Rs 0</b></div>
+    <div class="card kpi"><small>This month (all)</small><b id="kMonth">Rs 0</b></div>
+  </div>
+  <div class="two">
+    <div class="card">
+      <div class="toolbar">
+        <select class="input" id="period" style="max-width:170px">
+          <option value="month">This month</option>
+          <option value="today">Today</option>
+          <option value="yesterday">Yesterday</option>
+          <option value="week">Last 7 days</option>
+          <option value="lastmonth">Last month</option>
+          <option value="all">All time</option>
+          <option value="custom">Choose dates</option>
+        </select>
+        <span id="dates" style="display:none"><input class="input" type="date" id="from" style="max-width:155px;display:inline-block"> to <input class="input" type="date" id="to" style="max-width:155px;display:inline-block"></span>
+        <select class="input" id="cat" style="max-width:180px"></select>
+        <input class="input" id="q" placeholder="Search description or note">
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Exp #</th><th>Date</th><th>Category</th><th>Description</th><th>Paid by</th><th>Amount</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+      <div id="empty" class="empty"></div>
+    </div>
+    <div class="card">
+      <h2>By Category</h2>
+      <div id="byCat"></div>
+    </div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/finance.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs, r2 = Finance.r2;
+  var me = await Auth.current();
+  var METHOD = { cash: 'Cash', bank: 'Bank transfer', card: 'Card' };
+  var S = { list: [], users: {}, period: 'month', from: '', to: '', cat: 'all', q: '' };
+
+  function dateBounds() {
+    var now = new Date(), t = Utils.dateKey(now);
+    if (S.period === 'today') return [t, t];
+    if (S.period === 'yesterday') { var y = new Date(now); y.setDate(y.getDate() - 1); var yk = Utils.dateKey(y); return [yk, yk]; }
+    if (S.period === 'week') { var w = new Date(now); w.setDate(w.getDate() - 6); return [Utils.dateKey(w), t]; }
+    if (S.period === 'month') return [t.slice(0, 7) + '-01', t];
+    if (S.period === 'lastmonth') {
+      var first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      var last = new Date(now.getFullYear(), now.getMonth(), 0);
+      return [Utils.dateKey(first), Utils.dateKey(last)];
+    }
+    if (S.period === 'custom') return [S.from || '', S.to || ''];
+    return ['', ''];
+  }
+
+  async function load() {
+    S.list = (await DB.all('expenses')).sort(function (a, b) {
+      return String(b.expenseDate || '').localeCompare(String(a.expenseDate || '')) || String(b.createdAt).localeCompare(String(a.createdAt));
+    });
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    $('cat').innerHTML = '<option value="all">All categories</option>' + Finance.EXPENSE_CATEGORIES.map(function (c) {
+      return '<option value="' + esc(c) + '"' + (S.cat === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+    }).join('');
+    render();
+  }
+
+  function render() {
+    var today = Utils.today(), ym = today.slice(0, 7);
+    var todaySum = 0, monthSum = 0;
+    S.list.forEach(function (e) {
+      var a = Number(e.amount) || 0, d = e.expenseDate || Utils.dateKey(e.createdAt);
+      if (d === today) todaySum += a;
+      if (d.slice(0, 7) === ym) monthSum += a;
+    });
+    $('kToday').textContent = rs(r2(todaySum));
+    $('kMonth').textContent = rs(r2(monthSum));
+
+    var b = dateBounds(), q = S.q.toLowerCase();
+    var inRange = S.list.filter(function (e) {
+      var d = e.expenseDate || Utils.dateKey(e.createdAt);
+      return (!b[0] || d >= b[0]) && (!b[1] || d <= b[1]);
+    });
+    var filtered = inRange.filter(function (e) {
+      return (S.cat === 'all' || e.category === S.cat) &&
+        (!q || [e.expNo || '', e.description || '', e.category || '', e.note || ''].join(' ').toLowerCase().indexOf(q) >= 0);
+    });
+
+    var periodTotal = 0;
+    filtered.forEach(function (e) { periodTotal += Number(e.amount) || 0; });
+    $('kPeriodLabel').textContent = $('period').options[$('period').selectedIndex].text;
+    $('kPeriod').textContent = rs(r2(periodTotal));
+    $('kCount').textContent = filtered.length + ' expense' + (filtered.length === 1 ? '' : 's');
+
+    $('rows').innerHTML = filtered.map(function (e) {
+      return '<tr><td><b>' + esc(e.expNo || '-') + '</b></td>' +
+        '<td>' + esc(Utils.dateText((e.expenseDate || Utils.dateKey(e.createdAt)) + 'T12:00:00')) + '</td>' +
+        '<td><span class="chip">' + esc(e.category || 'Other') + '</span></td>' +
+        '<td><b>' + esc(e.description) + '</b>' + (e.note ? '<div class="small">' + esc(e.note) + '</div>' : '') + '</td>' +
+        '<td>' + esc(METHOD[e.method] || e.method || 'Cash') + '</td>' +
+        '<td><b>' + rs(e.amount) + '</b></td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-act="edit" data-id="' + e.id + '">Edit</button>' +
+        '<button class="btn btn-danger btn-sm" data-act="del" data-id="' + e.id + '">Delete</button></td></tr>';
+    }).join('');
+    $('empty').style.display = filtered.length ? 'none' : 'block';
+    $('empty').textContent = S.list.length ? 'No expenses match your filter.' : 'No expenses recorded yet. Click "+ Add Expense" to record one.';
+
+    var catMap = {};
+    inRange.forEach(function (e) {
+      var c = e.category || 'Other';
+      catMap[c] = r2((catMap[c] || 0) + (Number(e.amount) || 0));
+    });
+    var cats = Object.keys(catMap).map(function (c) { return { c: c, a: catMap[c] }; }).sort(function (x, y) { return y.a - x.a; });
+    $('byCat').innerHTML = cats.length
+      ? cats.map(function (x) { return '<div class="kv"><span>' + esc(x.c) + '</span><b>' + rs(x.a) + '</b></div>'; }).join('')
+      : '<div class="empty">No expenses in this period.</div>';
+  }
+
+  function form(ex) {
+    ex = ex || {};
+    var catOpts = Finance.EXPENSE_CATEGORIES.map(function (c) {
+      return '<option value="' + esc(c) + '"' + (ex.category === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+    }).join('');
+    var mOpts = ['cash', 'bank', 'card'].map(function (m) {
+      return '<option value="' + m + '"' + ((ex.method || 'cash') === m ? ' selected' : '') + '>' + METHOD[m] + '</option>';
+    }).join('');
+    UI.modal({
+      title: ex.id ? 'Edit Expense ' + (ex.expNo || '') : 'Add Expense',
+      submitText: ex.id ? 'Save changes' : 'Save expense',
+      html: '<div class="form-grid">' +
+        '<div class="field"><label>Category *</label><select class="input" name="category">' + catOpts + '</select></div>' +
+        '<div class="field"><label>Date *</label><input class="input" type="date" name="expenseDate" value="' + esc(ex.expenseDate || Utils.today()) + '"></div>' +
+        '<div class="field full"><label>Description *</label><input class="input" name="description" maxlength="140" placeholder="e.g. Monthly shop rent" value="' + esc(ex.description || '') + '"></div>' +
+        '<div class="field"><label>Amount (Rs) *</label><input class="input" type="number" name="amount" min="0.01" step="0.01" value="' + esc(ex.amount != null ? ex.amount : '') + '"></div>' +
+        '<div class="field"><label>Paid by</label><select class="input" name="method">' + mOpts + '</select></div>' +
+        '<div class="field full"><label>Note (optional)</label><input class="input" name="note" maxlength="200" value="' + esc(ex.note || '') + '"></div></div>',
+      onSubmit: async function (f) {
+        var d = UI.formData(f), amt = r2(d.amount);
+        if (!d.category) throw new Error('Please choose a category.');
+        if (!d.expenseDate || d.expenseDate > Utils.today()) throw new Error('Please choose today or an earlier date.');
+        if (!d.description || d.description.length < 2) throw new Error('Please enter a description.');
+        if (!(amt > 0)) throw new Error('Please enter an amount greater than 0.');
+        var rec = { category: d.category, expenseDate: d.expenseDate, description: d.description, amount: amt, method: d.method, note: d.note };
+        if (ex.id) await DB.update('expenses', ex.id, rec);
+        else { rec.expNo = await DB.nextNumber('expense'); rec.userId = me.id; await DB.add('expenses', rec); }
+        UI.toast(ex.id ? 'Expense updated' : 'Expense saved');
+        await load();
+      }
+    });
+  }
+
+  $('add').onclick = function () { form(); };
+  $('period').onchange = function () { S.period = this.value; $('dates').style.display = this.value === 'custom' ? '' : 'none'; render(); };
+  $('from').onchange = function () { S.from = this.value; render(); };
+  $('to').onchange = function () { S.to = this.value; render(); };
+  $('cat').onchange = function () { S.cat = this.value; render(); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('rows').onclick = async function (e) {
+    var btn = e.target.closest('button[data-act]'); if (!btn) return;
+    var ex = S.list.filter(function (x) { return x.id === btn.dataset.id; })[0]; if (!ex) return;
+    if (btn.dataset.act === 'edit') return form(ex);
+    if (await UI.confirm('Delete expense "' + ex.description + '" (' + rs(ex.amount) + ')?')) {
+      await DB.remove('expenses', ex.id); UI.toast('Expense deleted'); await load();
+    }
+  };
+
+  await load();
+})();
+</script>
+</body></html>

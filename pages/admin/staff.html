@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Staff - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="staff" data-title="Staff">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Staff</h1><p>Manage staff &amp; owner accounts, roles, passwords, and active status. Owner only.</p></div>
+    <button class="btn" id="add">+ Add Staff</button>
+  </div>
+
+  <div class="grid">
+    <div class="card kpi primary"><small>Active staff</small><b id="kActive">0</b></div>
+    <div class="card kpi"><small>Total accounts</small><b id="kTotal">0</b></div>
+    <div class="card kpi"><small>Inactive accounts</small><b id="kInactive">0</b></div>
+    <div class="card kpi"><small>Monthly salary (active)</small><b id="kSalary">Rs 0</b></div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <input class="input" id="q" placeholder="Search by name, username or phone">
+      <div class="tabs" id="tabs" style="margin:0"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Name</th><th>Role</th><th>Phone</th><th>Salary</th><th>Sales</th><th>Status</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var me = await Auth.current();
+  var S = { users: [], sales: [], rxs: [], ctrlLogs: [], q: '', f: 'all' };
+
+  function find(id) { return S.users.filter(function (u) { return u.id === id; })[0]; }
+  function activeOwnersCount() {
+    return S.users.filter(function (u) { return u.role === 'owner' && u.active !== false; }).length;
+  }
+  function salesOf(uid) {
+    var list = S.sales.filter(function (s) { return s.userId === uid; });
+    return { count: list.length, total: Utils.sum(list, 'total') };
+  }
+
+  async function load() {
+    S.users = (await DB.all('users')).sort(function (a, b) {
+      if (a.role !== b.role) return a.role === 'owner' ? -1 : 1;
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+    S.sales = await DB.all('sales');
+    S.rxs = await DB.all('prescriptions');
+    S.ctrlLogs = await DB.all('controlledDrugLogs');
+    render();
+  }
+
+  function render() {
+    var activeList = S.users.filter(function (u) { return u.active !== false; });
+    var inactiveCount = S.users.length - activeList.length;
+    var salaryTotal = activeList.reduce(function (t, u) { return t + (Number(u.salary) || 0); }, 0);
+
+    $('kActive').textContent = activeList.filter(function (u) { return u.role === 'staff'; }).length;
+    $('kTotal').textContent = S.users.length;
+    $('kInactive').textContent = inactiveCount;
+    $('kSalary').textContent = rs(salaryTotal);
+
+    var tabs = [
+      ['all', 'All', function () { return true; }],
+      ['active', 'Active', function (u) { return u.active !== false; }],
+      ['staff', 'Staff', function (u) { return u.role === 'staff'; }],
+      ['owner', 'Owners', function (u) { return u.role === 'owner'; }],
+      ['inactive', 'Inactive', function (u) { return u.active === false; }]
+    ];
+    $('tabs').innerHTML = tabs.map(function (t) {
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + S.users.filter(t[2]).length + ')</button>';
+    }).join('');
+
+    var q = S.q.toLowerCase();
+    var fn = tabs.filter(function (t) { return t[0] === S.f; })[0][2];
+    var list = S.users.filter(function (u) {
+      return fn(u) && (!q || [u.name, u.username, u.phone, u.email].join(' ').toLowerCase().indexOf(q) >= 0);
+    });
+
+    $('rows').innerHTML = list.map(function (u) {
+      var isSelf = me && u.id === me.id;
+      var sl = salesOf(u.id);
+      var roleChip = u.role === 'owner' ? '<span class="chip soon">Owner</span>' : '<span class="chip">Staff</span>';
+      var stChip = u.active === false ? '<span class="chip expired">Inactive</span>' : '<span class="chip">Active</span>';
+      return '<tr>' +
+        '<td><b>' + esc(u.name) + '</b>' + (isSelf ? ' <span class="small">(You)</span>' : '') + '<div class="small">@' + esc(u.username) + '</div></td>' +
+        '<td>' + roleChip + '</td>' +
+        '<td>' + esc(u.phone || '-') + '</td>' +
+        '<td>' + (Number(u.salary) > 0 ? rs(u.salary) : '-') + '</td>' +
+        '<td>' + sl.count + '<div class="small">' + (sl.count ? rs(sl.total) : '-') + '</div></td>' +
+        '<td>' + stChip + '</td>' +
+        '<td class="actions">' +
+          '<button class="btn btn-outline btn-sm" data-act="view" data-id="' + u.id + '">View</button>' +
+          '<button class="btn btn-outline btn-sm" data-act="edit" data-id="' + u.id + '">Edit</button>' +
+          '<button class="btn btn-outline btn-sm" data-act="pw" data-id="' + u.id + '">Password</button>' +
+          (!isSelf ? '<button class="btn btn-outline btn-sm" data-act="toggle" data-id="' + u.id + '">' + (u.active === false ? 'Activate' : 'Deactivate') + '</button>' : '') +
+        '</td></tr>';
+    }).join('');
+
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.users.length ? 'No accounts match your search or filter.' : 'No accounts yet.';
+  }
+
+  function userForm(u) {
+    u = u || {};
+    var isNew = !u.id;
+    var isSelf = me && u.id === me.id;
+    var html = '<div class="form-grid">' +
+      '<div class="field"><label>Full name *</label><input class="input" name="name" value="' + esc(u.name || '') + '" maxlength="80"></div>' +
+      '<div class="field"><label>Username *</label><input class="input" name="username" value="' + esc(u.username || '') + '"' + (isNew ? ' placeholder="3-20 lowercase letters/numbers"' : ' disabled') + '></div>' +
+      (isNew
+        ? '<div class="field"><label>Password (min 6 chars) *</label><input class="input" type="password" name="password" autocomplete="new-password"></div>' +
+          '<div class="field"><label>Confirm password *</label><input class="input" type="password" name="password2" autocomplete="new-password"></div>'
+        : '') +
+      '<div class="field"><label>Role *</label><select class="input" name="role"' + (isSelf ? ' disabled' : '') + '><option value="staff"' + (u.role !== 'owner' ? ' selected' : '') + '>Staff (Billing, Inventory, Rx)</option><option value="owner"' + (u.role === 'owner' ? ' selected' : '') + '>Owner (Full access)</option></select></div>' +
+      '<div class="field"><label>Phone</label><input class="input" name="phone" value="' + esc(u.phone || '') + '" placeholder="03xx-xxxxxxx" maxlength="30"></div>' +
+      '<div class="field"><label>Email</label><input class="input" name="email" type="email" value="' + esc(u.email || '') + '" maxlength="80"></div>' +
+      '<div class="field"><label>Monthly salary (Rs)</label><input class="input" name="salary" type="number" min="0" step="1" value="' + esc(u.salary || '') + '"></div>' +
+      '<div class="field full"><label>Notes</label><input class="input" name="notes" value="' + esc(u.notes || '') + '" maxlength="200"></div>' +
+      (!isNew && !isSelf ? '<div class="check full"><input type="checkbox" name="active" id="uAct"' + (u.active === false ? '' : ' checked') + '><label for="uAct" style="margin:0">Account is active (can log in)</label></div>' : '') +
+    '</div>';
+
+    UI.modal({
+      title: isNew ? 'Add Staff Account' : 'Edit ' + u.name,
+      submitText: isNew ? 'Create account' : 'Save changes',
+      html: html,
+      onSubmit: async function (form) {
+        var d = UI.formData(form);
+        if (!d.name) throw new Error('Please enter the full name.');
+        var salary = d.salary === '' ? 0 : Number(d.salary);
+        if (!(salary >= 0)) throw new Error('Salary must be 0 or more.');
+
+        if (isNew) {
+          if (d.password !== d.password2) throw new Error('The two passwords do not match.');
+          await Auth.createUser({
+            name: d.name,
+            username: d.username,
+            password: d.password,
+            role: d.role,
+            phone: d.phone,
+            email: d.email,
+            salary: salary,
+            notes: d.notes
+          });
+          UI.toast('Account created for ' + d.name);
+        } else {
+          var nextRole = isSelf ? u.role : d.role;
+          var nextActive = isSelf ? true : !!d.active;
+          if (u.role === 'owner' && u.active !== false && (nextRole !== 'owner' || !nextActive) && activeOwnersCount() <= 1) {
+            throw new Error('Cannot deactivate or demote the last active owner.');
+          }
+          await DB.update('users', u.id, {
+            name: d.name,
+            role: nextRole === 'owner' ? 'owner' : 'staff',
+            phone: d.phone,
+            email: d.email,
+            salary: salary,
+            notes: d.notes,
+            active: nextActive
+          });
+          UI.toast('Account updated');
+        }
+        await load();
+      }
+    });
+  }
+
+  function passwordForm(u) {
+    UI.modal({
+      title: 'Reset Password - ' + u.name,
+      submitText: 'Update password',
+      html: '<p class="small" style="margin-top:0">Username: <b>@' + esc(u.username) + '</b></p>' +
+        '<div class="field"><label>New password (min 6 chars) *</label><input class="input" type="password" name="p1" autocomplete="new-password"></div>' +
+        '<div class="field"><label>Confirm new password *</label><input class="input" type="password" name="p2" autocomplete="new-password"></div>',
+      onSubmit: async function (form) {
+        var d = UI.formData(form);
+        if (d.p1 !== d.p2) throw new Error('The two passwords do not match.');
+        await Auth.setPassword(u.id, d.p1);
+        UI.toast('Password updated for ' + u.name);
+      }
+    });
+  }
+
+  function viewUser(u) {
+    var sl = salesOf(u.id);
+    var rxCount = S.rxs.filter(function (r) { return r.userId === u.id; }).length;
+    var ctrlCount = S.ctrlLogs.filter(function (l) { return l.userId === u.id; }).length;
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><span>' + v + '</span></div>'; }
+    var html = kv('Username', '@' + esc(u.username)) +
+      kv('Role', u.role === 'owner' ? 'Owner' : 'Staff') +
+      kv('Status', u.active === false ? '<span class="chip expired">Inactive</span>' : '<span class="chip">Active</span>') +
+      kv('Phone', esc(u.phone || '-')) +
+      kv('Email', esc(u.email || '-')) +
+      kv('Monthly salary', Number(u.salary) > 0 ? rs(u.salary) : '-') +
+      kv('Joined', u.createdAt ? Utils.dateText(u.createdAt) : '-') +
+      (u.notes ? kv('Notes', esc(u.notes)) : '') +
+      '<h3>Activity Summary</h3>' +
+      kv('Invoices completed', sl.count + ' (' + rs(sl.total) + ')') +
+      kv('Prescriptions recorded', String(rxCount)) +
+      kv('Controlled drug logs', String(ctrlCount));
+    UI.modal({
+      title: u.name,
+      html: html,
+      extra: [
+        { text: 'Edit', onClick: function () { userForm(u); } },
+        { text: 'Reset password', onClick: function () { passwordForm(u); } }
+      ]
+    });
+  }
+
+  async function toggleActive(u) {
+    if (me && u.id === me.id) return UI.toast('You cannot deactivate your own active session.', true);
+    var next = u.active === false;
+    if (!next && u.role === 'owner' && activeOwnersCount() <= 1) {
+      return UI.toast('Cannot deactivate the last active owner.', true);
+    }
+    if (!(await UI.confirm((next ? 'Activate' : 'Deactivate') + ' account "' + u.name + '" (@' + u.username + ')?', next ? 'Activate' : 'Deactivate'))) return;
+    await DB.update('users', u.id, { active: next });
+    UI.toast(u.name + (next ? ' activated' : ' deactivated'));
+    await load();
+  }
+
+  $('add').onclick = function () { userForm(null); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  $('rows').onclick = function (e) {
+    var b = e.target.closest('button[data-act]'); if (!b) return;
+    var u = find(b.dataset.id); if (!u) return;
+    var act = b.dataset.act;
+    if (act === 'view') viewUser(u);
+    else if (act === 'edit') userForm(u);
+    else if (act === 'pw') passwordForm(u);
+    else if (act === 'toggle') toggleActive(u);
+  };
+
+  await load();
+})();
+</script>
+</body></html>

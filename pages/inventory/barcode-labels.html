@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Barcode Labels - Tariq Medical Store</title>
+<style>
+.sheet{display:grid;background:#fff;border:1px solid var(--bd);margin:0 0 12px;box-sizing:border-box;overflow:hidden;break-after:page}
+.sheet:last-child{break-after:auto}
+.lbl{box-sizing:border-box;padding:1.2mm 2mm;overflow:hidden;text-align:center;display:flex;flex-direction:column;justify-content:center;background:#fff;color:#000;border:.1mm dashed #ddd;line-height:1.15}
+.lbl .ln{font-weight:700;overflow:hidden;max-height:2.4em}.lbl .ls{color:#222}
+.lbl .lb svg{display:block;width:100%;margin:.6mm 0 0}.lbl .lc{font:6.5pt Consolas,"Courier New",monospace;letter-spacing:.3pt;margin-top:.6mm}
+.p3x8 .ln{font-size:8.5pt}.p3x8 .ls{font-size:8pt}.p3x8 .lb svg{height:11mm}
+.p4x10 .ln{font-size:7pt}.p4x10 .ls{font-size:6.5pt}.p4x10 .lb svg{height:8mm}
+#preview{zoom:.55}
+#printSheets{display:none}
+@media print{
+  @page{size:A4;margin:0}
+  html,body{margin:0;background:#fff}
+  .app,.toast,.modal-back{display:none!important}
+  #printSheets{display:block}
+  #printSheets .sheet{border:0;margin:0}
+  #printSheets .lbl{border:0}
+}
+</style>
+</head>
+<body data-root="../../" data-page="barcode-labels" data-title="Barcode Labels">
+<main id="page-content">
+  <div class="page-head"><div><h1>Barcode Labels</h1><p>Print barcode stickers for your medicines on an A4 sticker sheet.</p></div><button class="btn" id="print">Print labels</button></div>
+  <div class="two">
+    <div class="card">
+      <h2>1. Choose medicines</h2>
+      <div class="field" style="margin-bottom:6px"><input class="input" id="q" placeholder="Search a medicine to add" autocomplete="off"></div>
+      <div id="results"></div>
+      <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>Medicine</th><th>Barcode</th><th>Labels</th><th></th></tr></thead><tbody id="sel"></tbody></table></div>
+      <div id="selEmpty" class="empty">No medicine chosen yet. Search above and click a medicine to add it.</div>
+      <div id="genAllBox" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h2>2. Label sheet</h2>
+      <div class="field"><label>Sticker sheet</label><select class="input" id="preset"></select></div>
+      <div class="check"><input type="checkbox" id="showName" checked><label for="showName" style="margin:0">Show medicine name</label></div>
+      <div class="check"><input type="checkbox" id="showPrice" checked><label for="showPrice" style="margin:0">Show price</label></div>
+      <div class="field"><label>Skip the first labels (already used on the sheet)</label><input class="input" id="skip" type="number" min="0" step="1" value="0"></div>
+      <p class="small">In the print window choose paper size A4, scale 100% (not "fit to page") and margins none.</p>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>3. Preview</h2><p id="summary" class="muted"></p><div id="preview"></div></div>
+</main>
+<div id="printSheets"></div>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/core/barcode.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var PRESETS = { '3x8': { cols: 3, rows: 8, w: 70, h: 37, name: '3 columns x 8 rows (24 labels per sheet, 70 x 37 mm)' },
+                  '4x10': { cols: 4, rows: 10, w: 52.5, h: 29.7, name: '4 columns x 10 rows (40 labels per sheet, 52.5 x 29.7 mm)' } };
+  var S = { meds: [], sel: [], preset: '3x8', name: true, price: true, skip: 0 };
+  function med(id) { return S.meds.filter(function (m) { return m.id === id; })[0]; }
+  async function load() { S.meds = (await DB.all('medicines')).sort(function (a, b) { return a.name.localeCompare(b.name); }); renderSel(); renderSheets(); }
+  $('preset').innerHTML = Object.keys(PRESETS).map(function (k) { return '<option value="' + k + '">' + PRESETS[k].name + '</option>'; }).join('');
+
+  function renderResults(q) {
+    q = q.toLowerCase(); if (!q) { $('results').innerHTML = ''; return; }
+    var have = {}; S.sel.forEach(function (e) { have[e.id] = 1; });
+    var list = S.meds.filter(function (m) { return !have[m.id] && [m.name, m.generic, m.strength, m.manufacturer, m.barcode].join(' ').toLowerCase().indexOf(q) >= 0; }).slice(0, 8);
+    $('results').innerHTML = list.length ? list.map(function (m) {
+      return '<button type="button" class="list-row" data-add="' + m.id + '" style="width:100%;background:none;border:0;border-bottom:1px solid var(--bd);text-align:left;cursor:pointer;color:inherit;font:inherit"><div class="grow"><b>' + esc(m.name) + '</b><small>' + esc([m.strength, m.manufacturer].filter(Boolean).join(' | ')) + '</small></div><span class="small">' + (m.barcode ? esc(m.barcode) : 'no barcode') + '</span></button>';
+    }).join('') : '<div class="small">No more medicines match.</div>';
+  }
+  function renderSel() {
+    $('sel').innerHTML = S.sel.map(function (e) {
+      var m = med(e.id); if (!m) return '';
+      return '<tr><td><b>' + esc(m.name) + '</b><div class="small">' + esc(m.strength || '') + '</div></td><td>' + (m.barcode ? esc(m.barcode) : '<span class="chip low">No barcode</span> <button type="button" class="btn btn-outline btn-sm" data-gen="' + m.id + '">Make number</button>') + '</td>' +
+        '<td><input class="input" type="number" min="1" max="500" step="1" value="' + e.copies + '" data-copies="' + m.id + '" style="width:80px"></td><td class="actions"><button type="button" class="btn btn-outline btn-sm" data-rm="' + m.id + '">Remove</button></td></tr>';
+    }).join('');
+    $('selEmpty').style.display = S.sel.length ? 'none' : 'block';
+    var missing = S.sel.filter(function (e) { var m = med(e.id); return m && !m.barcode; }).length;
+    $('genAllBox').innerHTML = missing ? '<button type="button" class="btn btn-outline btn-sm" id="genAll">Make barcode numbers for all ' + missing + ' without one</button>' : '';
+  }
+  async function makeNumber(m) {
+    var used = {}; (await DB.all('medicines')).forEach(function (x) { if (x.barcode) used[String(x.barcode).toLowerCase()] = 1; });
+    var code; do { code = await DB.nextNumber('barcode'); } while (used[code.toLowerCase()]);
+    await DB.update('medicines', m.id, { barcode: code }); m.barcode = code; return code;
+  }
+  function labelHtml(m) {
+    var bc; try { bc = Barcode.svg(m.barcode, { height: 40 }); } catch (e) { bc = '<div class="small">Invalid barcode</div>'; }
+    var line = [m.strength, S.price ? Utils.rs(m.salePrice) : ''].filter(Boolean).join('  |  ');
+    return '<div class="lbl">' + (S.name ? '<div class="ln">' + esc(m.name) + '</div>' : '') + (line ? '<div class="ls">' + esc(line) + '</div>' : '') + '<div class="lb">' + bc + '</div><div class="lc">' + esc(m.barcode) + '</div></div>';
+  }
+  function build() {
+    var P = PRESETS[S.preset], per = P.cols * P.rows, labels = [], missing = 0;
+    S.sel.forEach(function (e) { var m = med(e.id); if (!m) return; if (!m.barcode) { missing++; return; } for (var i = 0; i < e.copies; i++) labels.push(m); });
+    var skip = Math.max(0, Math.min(S.skip, per - 1)), cells = [], i;
+    for (i = 0; i < skip; i++) cells.push(null);
+    labels.forEach(function (m) { cells.push(m); });
+    var sheets = Math.ceil(cells.length / per), html = '';
+    if (!labels.length) sheets = 0;
+    for (var s = 0; s < sheets; s++) {
+      var inner = '';
+      for (i = 0; i < per; i++) { var m = cells[s * per + i]; inner += m ? labelHtml(m) : '<div class="lbl" style="border-color:transparent"></div>'; }
+      html += '<div class="sheet p' + S.preset + '" style="width:210mm;height:297mm;grid-template-columns:repeat(' + P.cols + ',' + P.w + 'mm);grid-template-rows:repeat(' + P.rows + ',' + P.h + 'mm)">' + inner + '</div>';
+    }
+    return { html: html, labels: labels.length, sheets: sheets, missing: missing };
+  }
+  function renderSheets() {
+    var r = build();
+    $('preview').innerHTML = r.html; $('printSheets').innerHTML = r.html;
+    $('summary').textContent = r.labels ? r.labels + ' label' + (r.labels === 1 ? '' : 's') + ' on ' + r.sheets + ' sheet' + (r.sheets === 1 ? '' : 's') + '.' + (r.missing ? ' ' + r.missing + ' medicine(s) without a barcode are left out.' : '') : (r.missing ? 'The chosen medicines have no barcode yet. Click "Make number" to give them one.' : 'Choose medicines to see the labels here.');
+  }
+  document.addEventListener('click', async function (e) {
+    var t;
+    if ((t = e.target.closest('[data-add]'))) { S.sel.push({ id: t.dataset.add, copies: 1 }); $('q').value = ''; $('results').innerHTML = ''; renderSel(); renderSheets(); }
+    else if ((t = e.target.closest('[data-rm]'))) { S.sel = S.sel.filter(function (x) { return x.id !== t.dataset.rm; }); renderSel(); renderSheets(); }
+    else if ((t = e.target.closest('[data-gen]'))) { try { await makeNumber(med(t.dataset.gen)); UI.toast('Barcode number made'); } catch (x) { UI.toast(x.message, true); } renderSel(); renderSheets(); }
+    else if (e.target.closest('#genAll')) {
+      try { var n = 0; for (var i = 0; i < S.sel.length; i++) { var m = med(S.sel[i].id); if (m && !m.barcode) { await makeNumber(m); n++; } } UI.toast(n + ' barcode number(s) made'); } catch (x) { UI.toast(x.message, true); }
+      renderSel(); renderSheets();
+    }
+  });
+  document.addEventListener('change', function (e) {
+    var c = e.target.closest('[data-copies]'); if (!c) return;
+    var n = Number(c.value), e1 = S.sel.filter(function (x) { return x.id === c.dataset.copies; })[0];
+    if (!Number.isInteger(n) || n < 1 || n > 500) { UI.toast('Labels must be a whole number from 1 to 500.', true); c.value = e1.copies; return; }
+    e1.copies = n; renderSheets();
+  });
+  $('q').oninput = function () { renderResults(this.value.trim()); };
+  $('preset').onchange = function () { S.preset = this.value; renderSheets(); };
+  $('showName').onchange = function () { S.name = this.checked; renderSheets(); };
+  $('showPrice').onchange = function () { S.price = this.checked; renderSheets(); };
+  $('skip').oninput = function () { var n = Number(this.value); S.skip = Number.isInteger(n) && n > 0 ? n : 0; renderSheets(); };
+  $('print').onclick = function () { var r = build(); if (!r.labels) return UI.toast('There are no labels to print yet.', true); window.print(); };
+  await load();
+})();
+</script>
+</body></html>

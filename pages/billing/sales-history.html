@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<link rel="stylesheet" href="../../css/receipt.css">
+<title>Sales History - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="sales-history" data-title="Sales History">
+<main id="page-content">
+  <div class="page-head"><div><h1>Sales History</h1><p>All invoices. Open one to see its items, print it again or return items.</p></div><a class="btn" href="pos.html">New Sale</a></div>
+  <div class="card">
+    <div class="toolbar">
+      <select class="input" id="period" style="max-width:190px"><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">Last 7 days</option><option value="month">This month</option><option value="all">All time</option><option value="custom">Choose dates</option></select>
+      <span id="dates" style="display:none"><input class="input" type="date" id="from" style="max-width:160px;display:inline-block"> to <input class="input" type="date" id="to" style="max-width:160px;display:inline-block"></span>
+      <input class="input" id="q" placeholder="Search invoice or customer">
+    </div>
+    <div id="summary" class="small" style="margin-bottom:8px"></div>
+    <div class="table-wrap"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<div id="receiptPrint"></div>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/billing.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var me = await Auth.current(), isOwner = !!me && me.role === 'owner';
+  var S = { sales: [], items: [], pays: [], rets: [], retItems: [], custs: {}, users: {}, meds: {}, period: 'today', from: '', to: '', q: '' };
+  var METHOD = { cash: 'Cash', card: 'Card', credit: 'Udhaar' };
+  async function load() {
+    S.sales = (await DB.all('sales')).sort(function (a, b) { return new Date(b.date) - new Date(a.date); });
+    S.items = await DB.all('saleItems'); S.pays = await DB.all('salePayments'); S.rets = await DB.all('returns'); S.retItems = await DB.all('returnItems');
+    S.custs = {}; (await DB.all('customers')).forEach(function (c) { S.custs[c.id] = c; });
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    S.meds = {}; (await DB.all('medicines')).forEach(function (m) { S.meds[m.id] = m; });
+    render();
+  }
+  function inRange(s) {
+    var k = Utils.dateKey(s.date), now = new Date(), t = Utils.dateKey(now);
+    if (S.period === 'today') return k === t;
+    if (S.period === 'yesterday') { var y = new Date(now); y.setDate(y.getDate() - 1); return k === Utils.dateKey(y); }
+    if (S.period === 'week') { var w = new Date(now); w.setDate(w.getDate() - 6); return k >= Utils.dateKey(w) && k <= t; }
+    if (S.period === 'month') return k.slice(0, 7) === t.slice(0, 7);
+    if (S.period === 'custom') return (!S.from || k >= S.from) && (!S.to || k <= S.to);
+    return true;
+  }
+  function parts(s) {
+    var items = S.items.filter(function (x) { return x.saleId === s.id; }), rets = S.rets.filter(function (r) { return r.saleId === s.id; }), rid = {};
+    rets.forEach(function (r) { rid[r.id] = 1; });
+    var ri = S.retItems.filter(function (x) { return rid[x.returnId]; });
+    return { items: items, rets: rets, ri: ri, pays: S.pays.filter(function (p) { return p.saleId === s.id; }) };
+  }
+  function render() {
+    var q = S.q.toLowerCase(), list = S.sales.filter(function (s) {
+      var c = s.customerId ? S.custs[s.customerId] : null;
+      return inRange(s) && (!q || (s.invoice + ' ' + (c ? c.name : 'walk-in')).toLowerCase().indexOf(q) >= 0);
+    });
+    var tot = 0, ret = 0, prof = 0;
+    list.forEach(function (s) { var p = parts(s); tot += s.total; prof += s.profit; p.rets.forEach(function (r) { ret += r.amount; prof -= r.profit; }); });
+    $('summary').textContent = list.length ? list.length + ' invoice' + (list.length === 1 ? '' : 's') + ' | Sales ' + rs(Billing.r2(tot)) + ' | Returned ' + rs(Billing.r2(ret)) + ' | Net ' + rs(Billing.r2(tot - ret)) + (isOwner ? ' | Profit ' + rs(Billing.r2(prof)) : '') : '';
+    $('head').innerHTML = '<tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Paid by</th>' + (isOwner ? '<th>Profit</th>' : '') + '<th>Status</th><th>By</th><th></th></tr>';
+    $('rows').innerHTML = list.map(function (s) {
+      var p = parts(s), c = s.customerId ? S.custs[s.customerId] : null, st = Billing.statusOf(p.items, p.ri), pr = s.profit;
+      p.rets.forEach(function (r) { pr -= r.profit; });
+      var chip = st === 'completed' ? '<span class="chip">Completed</span>' : st === 'partly' ? '<span class="chip soon">Partly returned</span>' : '<span class="chip low">Returned</span>';
+      var retAmt = 0; p.rets.forEach(function (r) { retAmt += r.amount; });
+      return '<tr><td><b>' + esc(s.invoice) + '</b></td><td>' + Utils.dateText(s.date) + '<div class="small">' + Utils.timeText(s.date) + '</div></td><td>' + esc(c ? c.name : 'Walk-in') + '</td>' +
+        '<td>' + Billing.groupLines(p.items, S.meds).length + '</td><td><b>' + rs(s.total) + '</b>' + (retAmt ? '<div class="small">returned ' + rs(Billing.r2(retAmt)) + '</div>' : '') + '</td>' +
+        '<td>' + esc(p.pays.map(function (x) { return METHOD[x.method] || x.method; }).join(' + ')) + '</td>' + (isOwner ? '<td>' + rs(Billing.r2(pr)) + '</td>' : '') +
+        '<td>' + chip + '</td><td>' + esc(S.users[s.userId] || '-') + '</td><td class="actions"><button class="btn btn-outline btn-sm" data-view="' + s.id + '">View</button><button class="btn btn-outline btn-sm" data-print="' + s.id + '">Print</button></td></tr>';
+    }).join('');
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.sales.length ? 'No invoices in this period or search.' : 'No sales yet. Make your first sale on the New Sale page.';
+  }
+  async function view(id) {
+    var d = await Billing.saleDetail(id), s = d.sale, h = '';
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><span>' + v + '</span></div>'; }
+    h += kv('Date', Utils.dateText(s.date) + ' ' + Utils.timeText(s.date)) + kv('Customer', esc(d.customer ? d.customer.name : 'Walk-in')) + (s.rxNo ? kv('Prescription', '<b>' + esc(s.rxNo) + '</b>') : '') + kv('Cashier', esc(d.user ? d.user.name : '-'));
+    h += '<h3>Items</h3>' + Billing.groupLines(d.items, d.meds).map(function (g) { return '<div class="list-row"><div class="grow"><b>' + esc(g.med ? g.med.name : 'Medicine') + '</b><small>' + esc(Billing.qtyText(g)) + ' x ' + rs(g.unitPrice) + '</small></div><b>' + rs(g.total) + '</b></div>'; }).join('');
+    h += kv('Subtotal', rs(s.subtotal)) + (s.discount > 0 ? kv('Discount', '- ' + rs(s.discount)) : '') + kv('<b>Total</b>', '<b>' + rs(s.total) + '</b>');
+    h += kv('Paid by', esc(d.payments.map(function (x) { return (METHOD[x.method] || x.method) + ' ' + rs(x.amount); }).join(', ')));
+    if (isOwner) { var pr = s.profit; d.returns.forEach(function (r) { pr -= r.profit; }); h += kv('Profit (after returns)', rs(Billing.r2(pr))); }
+    if (d.returns.length) h += '<h3>Returns</h3>' + d.returns.map(function (r) { return '<div class="list-row"><div class="grow"><b>' + esc(r.returnNumber) + '</b><small>' + Utils.dateText(r.date) + ' | ' + esc(r.reason || '') + '</small></div><b>' + rs(r.amount) + '</b></div>'; }).join('');
+    UI.modal({ title: s.invoice, html: h, extra: [{ text: 'Print receipt', onClick: function () { Billing.printReceipt(id); } }, { text: 'Return items', onClick: function () { location.href = 'sales-return.html?sale=' + id; } }] });
+  }
+  $('rows').onclick = function (e) {
+    var v = e.target.closest('[data-view]'), p = e.target.closest('[data-print]');
+    if (v) view(v.dataset.view); else if (p) Billing.printReceipt(p.dataset.print);
+  };
+  $('period').onchange = function () { S.period = this.value; $('dates').style.display = this.value === 'custom' ? '' : 'none'; render(); };
+  $('from').onchange = function () { S.from = this.value; render(); }; $('to').onchange = function () { S.to = this.value; render(); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  await load();
+})();
+</script>
+</body></html>

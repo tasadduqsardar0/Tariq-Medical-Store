@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Customers - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="customers" data-title="Customers">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Customers</h1><p>Customer directory, udhaar (credit) balances, payments received, and ledger history.</p></div>
+    <button class="btn" id="add">+ Add Customer</button>
+  </div>
+
+  <div class="grid">
+    <div class="card kpi primary"><small>Total Udhaar receivable</small><b id="kReceivable">Rs 0</b></div>
+    <div class="card kpi"><small>Customers owing Udhaar</small><b id="kOwing">0</b></div>
+    <div class="card kpi"><small>Over credit limit</small><b id="kOver">0</b></div>
+    <div class="card kpi"><small>Total customers</small><b id="kCount">0</b></div>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <input class="input" id="q" placeholder="Search by name, phone, CNIC or address">
+      <div class="tabs" id="tabs" style="margin:0"></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Customer</th><th>Phone</th><th>Address</th><th>Credit Limit</th><th>Udhaar Balance</th><th>Status</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var me = await Auth.current(), isOwner = !!me && me.role === 'owner';
+  var S = { list: [], ledger: [], sales: [], rxs: [], q: '', f: 'all' };
+
+  function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+  function byId(id) { return S.list.filter(function (c) { return c.id === id; })[0]; }
+  function balOf(c) { return r2(Number(c && c.balance) || 0); }
+  function isOver(c) { return Number(c.creditLimit) > 0 && balOf(c) > Number(c.creditLimit); }
+
+  async function load() {
+    S.list = (await DB.all('customers')).sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
+    S.ledger = (await DB.all('customerLedger')).sort(function (a, b) {
+      return String(b.entryDate || b.createdAt).localeCompare(String(a.entryDate || a.createdAt));
+    });
+    S.sales = await DB.all('sales');
+    S.rxs = await DB.all('prescriptions');
+    render();
+  }
+
+  function render() {
+    var totalRec = 0, owing = 0, over = 0;
+    S.list.forEach(function (c) {
+      var b = balOf(c);
+      if (b > 0) { totalRec = r2(totalRec + b); owing++; }
+      if (isOver(c)) over++;
+    });
+    $('kReceivable').textContent = rs(totalRec);
+    $('kOwing').textContent = owing;
+    $('kOver').textContent = over;
+    $('kCount').textContent = S.list.length;
+
+    var tabs = [
+      ['all', 'All', function () { return true; }],
+      ['owing', 'Owes Udhaar', function (c) { return balOf(c) > 0; }],
+      ['over', 'Over limit', function (c) { return isOver(c); }],
+      ['inactive', 'Inactive', function (c) { return c.active === false; }]
+    ];
+    $('tabs').innerHTML = tabs.map(function (t) {
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + S.list.filter(t[2]).length + ')</button>';
+    }).join('');
+
+    var q = S.q.toLowerCase();
+    var fn = tabs.filter(function (t) { return t[0] === S.f; })[0][2];
+    var list = S.list.filter(function (c) {
+      return fn(c) && (!q || [c.name, c.phone, c.cnic, c.address].join(' ').toLowerCase().indexOf(q) >= 0);
+    });
+
+    $('rows').innerHTML = list.map(function (c) {
+      var b = balOf(c), lim = Number(c.creditLimit) || 0;
+      var st = c.active === false ? '<span class="chip expired">Inactive</span>' : (isOver(c) ? '<span class="chip low">Over limit</span>' : '<span class="chip">Active</span>');
+      return '<tr>' +
+        '<td><b>' + esc(c.name) + '</b>' + (c.cnic ? '<div class="small">CNIC: ' + esc(c.cnic) + '</div>' : '') + '</td>' +
+        '<td>' + esc(c.phone || '-') + '</td>' +
+        '<td>' + esc(c.address || '-') + '</td>' +
+        '<td>' + (lim > 0 ? rs(lim) : '-') + '</td>' +
+        '<td>' + (b > 0 ? '<b>' + rs(b) + '</b>' : '-') + '</td>' +
+        '<td>' + st + '</td>' +
+        '<td class="actions">' +
+          '<button class="btn btn-outline btn-sm" data-act="view" data-id="' + c.id + '">View</button>' +
+          (b > 0 ? '<button class="btn btn-sm" data-act="pay" data-id="' + c.id + '">Receive</button>' : '') +
+          '<button class="btn btn-outline btn-sm" data-act="edit" data-id="' + c.id + '">Edit</button>' +
+          (isOwner ? '<button class="btn btn-danger btn-sm" data-act="del" data-id="' + c.id + '">Delete</button>' : '') +
+        '</td></tr>';
+    }).join('');
+
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.list.length ? 'No customers match your search or filter.' : 'No customers yet. Click "+ Add Customer" to add the first one.';
+  }
+
+  function inp(label, name, val, extra, cls) {
+    return '<div class="field ' + (cls || '') + '"><label>' + label + '</label><input class="input" name="' + name + '" value="' + esc(val == null ? '' : val) + '" ' + (extra || '') + '></div>';
+  }
+
+  function form(c) {
+    c = c || {};
+    var isEdit = !!c.id;
+    UI.modal({
+      title: isEdit ? 'Edit Customer' : 'Add Customer',
+      submitText: isEdit ? 'Save changes' : 'Save customer',
+      html: '<div class="form-grid">' +
+        inp('Customer name *', 'name', c.name, 'maxlength="80"') +
+        inp('Phone', 'phone', c.phone, 'maxlength="30" inputmode="tel" placeholder="03xx-xxxxxxx"') +
+        inp('CNIC (optional)', 'cnic', c.cnic, 'maxlength="25" placeholder="35302-1234567-1"') +
+        inp('Credit (Udhaar) limit (Rs)', 'creditLimit', c.creditLimit || 0, 'type="number" min="0" step="1"') +
+        inp('Address', 'address', c.address, 'maxlength="160"', 'full') +
+        inp('Notes', 'notes', c.notes, 'maxlength="250"', 'full') +
+        (isEdit ? '<div class="check full"><input type="checkbox" name="active" id="cAct"' + (c.active === false ? '' : ' checked') + '><label for="cAct" style="margin:0">Active customer</label></div>' : '') +
+      '</div>',
+      onSubmit: async function (f) {
+        var d = UI.formData(f);
+        if (!d.name) throw new Error('Please enter the customer name.');
+        var lim = d.creditLimit === '' ? 0 : Number(d.creditLimit);
+        if (!(lim >= 0)) throw new Error('Credit limit must be 0 or more.');
+        var dup = S.list.some(function (x) {
+          return x.id !== c.id && x.name.trim().toLowerCase() === d.name.toLowerCase() && String(x.phone || '') === d.phone;
+        });
+        if (dup) throw new Error('A customer with this name and phone already exists.');
+        var rec = {
+          name: d.name,
+          phone: d.phone,
+          cnic: d.cnic,
+          address: d.address,
+          creditLimit: r2(lim),
+          notes: d.notes,
+          active: isEdit ? !!d.active : true
+        };
+        if (isEdit) await DB.update('customers', c.id, rec);
+        else await DB.add('customers', Object.assign(rec, { balance: 0 }));
+        UI.toast(isEdit ? 'Customer updated' : 'Customer added');
+        await load();
+      }
+    });
+  }
+
+  function payForm(c) {
+    var owed = balOf(c);
+    if (!(owed > 0)) return UI.toast('This customer does not owe any udhaar right now.', true);
+    UI.modal({
+      title: 'Receive Payment - ' + c.name,
+      submitText: 'Save payment',
+      html: '<p>Current Udhaar balance: <b>' + rs(owed) + '</b></p>' +
+        '<div class="form-grid">' +
+          inp('Amount received (Rs) *', 'amount', owed, 'type="number" min="0.01" step="0.01"') +
+          '<div class="field"><label>Method</label><select class="input" name="method"><option value="cash">Cash</option><option value="card">Card</option><option value="bank">Bank transfer</option></select></div>' +
+          inp('Date', 'paidOn', Utils.today(), 'type="date"') +
+          inp('Note', 'note', '', 'maxlength="120" placeholder="e.g. Partial payment"') +
+        '</div>',
+      onSubmit: async function (f) {
+        var d = UI.formData(f), amt = r2(d.amount);
+        if (!(amt > 0)) throw new Error('Please enter an amount greater than 0.');
+        if (amt > owed + 0.005) throw new Error('The customer owes only ' + rs(owed) + '. Amount cannot be more than that.');
+        if (!d.paidOn || d.paidOn > Utils.today()) throw new Error('Please choose today or an earlier date.');
+        var fresh = await DB.get('customers', c.id);
+        var nextBal = r2(Math.max(0, (Number(fresh.balance) || 0) - amt));
+        var entryDate = d.paidOn === Utils.today() ? new Date().toISOString() : (d.paidOn + 'T12:00:00.000Z');
+        await DB.update('customers', c.id, { balance: nextBal });
+        await DB.add('customerLedger', {
+          customerId: c.id,
+          entryType: 'payment',
+          amount: amt,
+          method: d.method || 'cash',
+          saleId: null,
+          balanceAfter: nextBal,
+          note: d.note || 'Payment received',
+          entryDate: entryDate,
+          userId: me ? me.id : ''
+        });
+        UI.toast('Payment saved: ' + rs(amt));
+        await load();
+      }
+    });
+  }
+
+  function printStatement(c, entries) {
+    var win = window.open('', '_blank');
+    if (!win) { UI.toast('The print window was blocked. Please allow pop-ups for this site.', true); return; }
+    var TYPE = { credit_sale: 'Credit sale', payment: 'Payment received', return: 'Sale return', adjustment: 'Adjustment' };
+    win.document.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Statement - ' + esc(c.name) + '</title><style>' +
+      'body{font:13px Arial,sans-serif;color:#111;margin:24px}h1{margin:0;font-size:20px}h2{margin:16px 0 6px;font-size:15px}p{margin:2px 0}' +
+      'table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #475569;padding:6px 8px;text-align:left}.r{text-align:right}' +
+      '@media print{body{margin:12px}}</style><\/head><body>' +
+      '<h1>Tariq Medical Store</h1><p>Main Bazaar, Hujra Shah Muqeem</p>' +
+      '<h2>Customer Udhaar Statement</h2>' +
+      '<p><b>Customer:</b> ' + esc(c.name) + (c.phone ? ' | <b>Phone:</b> ' + esc(c.phone) : '') + '</p>' +
+      '<p><b>Current Balance:</b> ' + rs(balOf(c)) + (Number(c.creditLimit) > 0 ? ' | <b>Credit Limit:</b> ' + rs(c.creditLimit) : '') + ' | <b>Printed:</b> ' + Utils.dateText(new Date().toISOString()) + '</p>' +
+      '<table><thead><tr><th>Date</th><th>Type</th><th>Note</th><th class="r">Amount</th><th class="r">Balance After</th></tr></thead><tbody>' +
+      (entries.length ? entries.map(function (l) {
+        var sign = l.entryType === 'credit_sale' ? '+' : '-';
+        return '<tr><td>' + Utils.dateText(l.entryDate || l.createdAt) + '</td><td>' + esc(TYPE[l.entryType] || l.entryType) + '</td><td>' + esc(l.note || '-') + '</td><td class="r">' + sign + ' ' + rs(l.amount) + '</td><td class="r"><b>' + rs(l.balanceAfter) + '</b></td></tr>';
+      }).join('') : '<tr><td colspan="5">No ledger entries.</td></tr>') +
+      '</tbody></table><\/body><\/html>');
+    win.document.close(); win.focus(); setTimeout(function () { win.print(); }, 250);
+  }
+
+  function view(c) {
+    var entries = S.ledger.filter(function (l) { return l.customerId === c.id; });
+    var invCount = S.sales.filter(function (s) { return s.customerId === c.id; }).length;
+    var rxCount = S.rxs.filter(function (r) { return r.customerId === c.id; }).length;
+    var TYPE = { credit_sale: 'Credit sale', payment: 'Payment received', return: 'Sale return', adjustment: 'Adjustment' };
+    function kv(k, v) { return '<div class="kv"><span>' + k + '</span><span>' + v + '</span></div>'; }
+    var h = kv('Phone', esc(c.phone || '-')) +
+      kv('CNIC', esc(c.cnic || '-')) +
+      kv('Address', esc(c.address || '-')) +
+      kv('Credit limit', Number(c.creditLimit) > 0 ? rs(c.creditLimit) : 'No limit set') +
+      kv('<b>Current Udhaar balance</b>', '<b>' + rs(balOf(c)) + '</b>') +
+      kv('Invoices / Prescriptions', invCount + ' invoice(s), ' + rxCount + ' prescription(s)') +
+      (c.notes ? kv('Notes', esc(c.notes)) : '') +
+      '<h3>Udhaar Ledger</h3>' +
+      (entries.length ? entries.slice(0, 15).map(function (l) {
+        var sign = l.entryType === 'credit_sale' ? '+' : '-';
+        var meta = [Utils.dateText(l.entryDate || l.createdAt), TYPE[l.entryType] || l.entryType, l.method ? l.method : '', l.note || ''].filter(Boolean).join(' · ');
+        return '<div class="list-row"><div class="grow"><b>' + sign + ' ' + rs(l.amount) + '</b><small>' + esc(meta) + '</small></div><span>Bal: <b>' + rs(l.balanceAfter) + '</b></span></div>';
+      }).join('') : '<div class="small">No credit sales or payments yet.</div>');
+
+    var extra = [
+      { text: 'Print statement', onClick: function () { printStatement(c, entries); } },
+      { text: 'Edit', onClick: function () { form(c); } }
+    ];
+    if (balOf(c) > 0) extra.unshift({ text: 'Receive payment', cls: '', onClick: function () { payForm(c); } });
+    var modal = UI.modal({ title: c.name, html: h, extra: extra });
+    modal.closest('.modal').style.maxWidth = '680px';
+  }
+
+  $('add').onclick = function () { form(null); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  $('rows').onclick = async function (e) {
+    var btn = e.target.closest('button[data-act]'); if (!btn) return;
+    var c = byId(btn.dataset.id); if (!c) return;
+    var act = btn.dataset.act;
+    if (act === 'view') return view(c);
+    if (act === 'pay') return payForm(c);
+    if (act === 'edit') return form(c);
+    if (balOf(c) > 0) return UI.toast('This customer still owes ' + rs(balOf(c)) + '. Clear the balance before deleting.', true);
+    var used = ['sales', 'heldBills', 'customerLedger', 'prescriptions'];
+    for (var i = 0; i < used.length; i++) {
+      if ((await DB.all(used[i])).some(function (x) { return x.customerId === c.id; })) {
+        return UI.toast('This customer has sales, prescriptions, or ledger history, so it cannot be deleted. Edit and untick "Active" instead.', true);
+      }
+    }
+    if (await UI.confirm('Delete customer "' + c.name + '"?')) {
+      await DB.remove('customers', c.id);
+      UI.toast('Customer deleted');
+      await load();
+    }
+  };
+
+  await load();
+})();
+</script>
+</body></html>

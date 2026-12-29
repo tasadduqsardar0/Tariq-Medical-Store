@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Data System Test - Tariq Medical Store</title>
+<link rel="stylesheet" href="../css/variables.css">
+<link rel="stylesheet" href="../css/base.css">
+<link rel="stylesheet" href="../css/layout.css">
+<link rel="stylesheet" href="../css/components.css">
+</head>
+<body data-root="../" data-page="storage-test" data-title="Data System Test">
+<main id="page-content">
+  <div class="page-head"><div><h1>Data System Test</h1><p>Temporary page to check storage.js. It will be removed before handover.</p></div></div>
+  <div class="two">
+    <div class="card">
+      <h2>1. Add, edit and delete records</h2>
+      <div class="field"><label>Collection</label>
+        <select id="col" class="input"><option>medicines</option><option>customers</option><option>suppliers</option></select></div>
+      <div class="field"><label>Name</label><input id="nm" class="input" placeholder="e.g. Panadol 500mg"></div>
+      <button class="btn" id="add">Add record</button>
+      <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Name</th><th>Created</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+      <div id="none" class="empty">No records in this collection yet.</div>
+    </div>
+    <div class="card">
+      <h2>2. Auto numbers</h2>
+      <button class="btn btn-outline" data-n="invoice">Next invoice</button>
+      <button class="btn btn-outline" data-n="po">Next PO</button>
+      <p id="num" class="muted">-</p>
+      <h2 style="margin-top:16px">3. Backup and restore</h2>
+      <button class="btn" id="exp">Download backup</button>
+      <div class="field" style="margin-top:10px"><label>Restore from file</label><input id="file" type="file" accept=".json" class="input"></div>
+      <div class="field"><label>Or paste backup text</label><textarea id="txt" class="input" rows="4"></textarea></div>
+      <button class="btn btn-outline" id="rest">Restore from text</button>
+      <button class="btn btn-danger" id="clr">Clear all data</button>
+      <p id="use" class="muted"></p>
+    </div>
+  </div>
+  <div class="card" style="margin-top:12px"><h2>4. Login test</h2>
+    <p class="muted">Creates a staff account for testing (username <b>staff1</b>, password <b>staff123</b>). Log out, then log in as staff to see the staff menu.</p>
+    <button class="btn btn-outline" id="mkstaff">Create test staff</button></div>
+  <div class="card" style="margin-top:12px"><h2>Log</h2><div id="log" class="muted">Ready.</div></div>
+</main>
+<script src="../js/core/storage.js"></script>
+<script src="../js/core/auth.js"></script>
+<script src="../js/core/layout.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  function log(m, bad) { var d = $('log'); d.textContent = m; d.style.color = bad ? 'var(--danger)' : ''; }
+  function run(fn) { return Promise.resolve().then(fn).catch(function (e) { log(e.message, true); }); }
+  async function usage() { var u = await DB.usage(); $('use').textContent = 'Storage used: ' + u.bytes + ' bytes (' + u.percent + '% of about 5 MB)'; }
+  async function draw() {
+    var c = $('col').value, list = await DB.all(c), body = $('rows'); body.innerHTML = '';
+    $('none').style.display = list.length ? 'none' : 'block';
+    list.forEach(function (r) {
+      var tr = document.createElement('tr'), a = document.createElement('td'), b = document.createElement('td'), z = document.createElement('td');
+      var inp = document.createElement('input'); inp.className = 'input'; inp.value = r.name;
+      a.appendChild(inp); b.textContent = r.createdAt.slice(0, 16).replace('T', ' ');
+      var sv = document.createElement('button'); sv.className = 'btn btn-outline'; sv.textContent = 'Save';
+      sv.onclick = function () { run(async function () { await DB.update(c, r.id, { name: inp.value }); log('Updated: ' + inp.value); await draw(); }); };
+      var dl = document.createElement('button'); dl.className = 'btn btn-danger'; dl.textContent = 'Delete'; dl.style.marginLeft = '6px';
+      dl.onclick = function () { run(async function () { await DB.remove(c, r.id); log('Deleted: ' + r.name); await draw(); }); };
+      z.appendChild(sv); z.appendChild(dl); tr.appendChild(a); tr.appendChild(b); tr.appendChild(z); body.appendChild(tr);
+    });
+    await usage();
+  }
+  $('col').onchange = function () { run(draw); };
+  $('add').onclick = function () {
+    run(async function () {
+      var v = $('nm').value.trim(); if (!v) { log('Please type a name first.', true); return; }
+      await DB.add($('col').value, { name: v }); $('nm').value = ''; log('Added: ' + v); await draw();
+    });
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-n]'), function (b) {
+    b.onclick = function () { run(async function () { $('num').textContent = 'Generated: ' + (await DB.nextNumber(b.dataset.n)); log('Number generated.'); await usage(); }); };
+  });
+  $('exp').onclick = function () { run(async function () { $('txt').value = await DB.downloadBackup(); log('Backup created (also shown in the text box below).'); }); };
+  $('rest').onclick = function () { run(async function () { var n = await DB.importBackup($('txt').value); log('Restored ' + n + ' data sets.'); await draw(); }); };
+  $('file').onchange = function () {
+    var f = this.files[0]; if (!f) return; var rd = new FileReader();
+    rd.onload = function () { run(async function () { var n = await DB.importBackup(rd.result); log('Restored ' + n + ' data sets from file.'); await draw(); }); };
+    rd.readAsText(f);
+  };
+  $('mkstaff').onclick = function () { run(async function () { await Auth.createUser({ name: 'Test Staff', username: 'staff1', password: 'staff123', role: 'staff' }); log('Test staff created: staff1 / staff123'); }); };
+  var armed = false;
+  $('clr').onclick = function () {
+    if (!armed) { armed = true; this.textContent = 'Click again to confirm'; return; }
+    armed = false; this.textContent = 'Clear all data';
+    run(async function () { await DB.clearAll(); log('All data cleared.'); $('num').textContent = '-'; await draw(); });
+  };
+  run(draw);
+})();
+</script>
+</body></html>

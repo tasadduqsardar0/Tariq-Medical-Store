@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Settings - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="settings" data-title="Settings">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Settings</h1><p>Store details, receipt footer, stock alert thresholds, backup &amp; security. Owner only.</p></div>
+  </div>
+
+  <div class="two">
+    <div>
+      <div class="card" style="margin-bottom:12px">
+        <h2>Store &amp; Receipt Details</h2>
+        <form id="storeForm" novalidate>
+          <div class="form-grid">
+            <div class="field full"><label for="storeName">Store name *</label><input class="input" id="storeName" name="storeName" maxlength="80"></div>
+            <div class="field full"><label for="storeAddress">Store address</label><input class="input" id="storeAddress" name="storeAddress" maxlength="160"></div>
+            <div class="field"><label for="storePhone">Phone number</label><input class="input" id="storePhone" name="storePhone" placeholder="e.g. 0300-1234567" maxlength="40"></div>
+            <div class="field"><label for="storeLicenseNo">Drug license no. (optional)</label><input class="input" id="storeLicenseNo" name="storeLicenseNo" placeholder="e.g. DSL-12345" maxlength="60"></div>
+            <div class="field full"><label for="receiptFooter">Receipt footer message</label><input class="input" id="receiptFooter" name="receiptFooter" maxlength="160"></div>
+          </div>
+          <div class="error" id="storeErr"></div>
+          <button class="btn" type="submit">Save store settings</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Inventory &amp; Alert Thresholds</h2>
+        <form id="alertForm" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label for="nearExpiryDays">Near-expiry warning (days) *</label>
+              <input class="input" id="nearExpiryDays" name="nearExpiryDays" type="number" min="1" max="365" step="1">
+              <div class="hint">Batches expiring within these days show as Near expiry across Dashboard, Inventory, and Alerts.</div>
+            </div>
+            <div class="field">
+              <label for="defaultMinStock">Default minimum stock (packs)</label>
+              <input class="input" id="defaultMinStock" name="defaultMinStock" type="number" min="0" step="1">
+              <div class="hint">Used as the default minimum pack threshold for medicines without a custom minimum.</div>
+            </div>
+          </div>
+          <div class="error" id="alertErr"></div>
+          <button class="btn" type="submit">Save alert settings</button>
+        </form>
+      </div>
+    </div>
+
+    <div>
+      <div class="card" style="margin-bottom:12px">
+        <h2>Backup &amp; Restore</h2>
+        <p class="small" id="usageInfo">Checking storage usage...</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+          <button type="button" class="btn" id="backupBtn">Download Backup (.json)</button>
+        </div>
+        <div class="field">
+          <label for="restoreFile">Restore from backup file</label>
+          <input class="input" id="restoreFile" type="file" accept=".json">
+          <div class="hint">Restoring replaces current browser data with the selected backup file.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Account Security</h2>
+        <form id="pwForm" novalidate>
+          <div class="field"><label for="curPw">Current password *</label><input class="input" id="curPw" name="curPw" type="password" autocomplete="current-password"></div>
+          <div class="field"><label for="newPw">New password (min 6 characters) *</label><input class="input" id="newPw" name="newPw" type="password" autocomplete="new-password"></div>
+          <div class="field"><label for="newPw2">Confirm new password *</label><input class="input" id="newPw2" name="newPw2" type="password" autocomplete="new-password"></div>
+          <div class="error" id="pwErr"></div>
+          <button class="btn btn-outline" type="submit">Change password</button>
+        </form>
+        <hr style="border:0;border-top:1px solid var(--bd);margin:14px 0">
+        <p class="small" style="margin-top:0">Need a fresh owner password recovery code? Generating a new code invalidates the previous one.</p>
+        <button type="button" class="btn btn-outline btn-sm" id="recBtn">Generate new recovery code</button>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var me = await Auth.current();
+
+  async function load() {
+    $('storeName').value = await DB.getSetting('storeName', 'Tariq Medical Store');
+    $('storeAddress').value = await DB.getSetting('storeAddress', 'Main Bazaar, Hujra Shah Muqeem');
+    $('storePhone').value = await DB.getSetting('storePhone', '');
+    $('storeLicenseNo').value = await DB.getSetting('storeLicenseNo', '');
+    $('receiptFooter').value = await DB.getSetting('receiptFooter', 'Thank you for shopping with us.');
+    $('nearExpiryDays').value = await DB.getSetting('nearExpiryDays', 30);
+    $('defaultMinStock').value = await DB.getSetting('defaultMinStock', 10);
+    var u = await DB.usage();
+    $('usageInfo').textContent = 'Browser storage used: ' + Math.round(u.bytes / 1024) + ' KB (' + u.percent + '% of ~5 MB)';
+  }
+
+  $('storeForm').onsubmit = async function (e) {
+    e.preventDefault();
+    $('storeErr').textContent = '';
+    try {
+      var d = UI.formData(this);
+      if (!d.storeName) throw new Error('Store name cannot be empty.');
+      await DB.setSetting('storeName', d.storeName);
+      await DB.setSetting('storeAddress', d.storeAddress);
+      await DB.setSetting('storePhone', d.storePhone);
+      await DB.setSetting('storeLicenseNo', d.storeLicenseNo);
+      await DB.setSetting('receiptFooter', d.receiptFooter || 'Thank you for shopping with us.');
+      UI.toast('Store settings saved');
+    } catch (err) { $('storeErr').textContent = err.message; }
+  };
+
+  $('alertForm').onsubmit = async function (e) {
+    e.preventDefault();
+    $('alertErr').textContent = '';
+    try {
+      var d = UI.formData(this);
+      var near = Number(d.nearExpiryDays);
+      if (!Number.isInteger(near) || near < 1 || near > 365) throw new Error('Near-expiry warning must be a whole number between 1 and 365 days.');
+      var min = Number(d.defaultMinStock === '' ? 10 : d.defaultMinStock);
+      if (!Number.isInteger(min) || min < 0) throw new Error('Default minimum stock must be a whole number (0 or more).');
+      await DB.setSetting('nearExpiryDays', near);
+      await DB.setSetting('defaultMinStock', min);
+      UI.toast('Alert thresholds saved');
+    } catch (err) { $('alertErr').textContent = err.message; }
+  };
+
+  $('backupBtn').onclick = async function () {
+    try {
+      await DB.downloadBackup();
+      UI.toast('Backup file downloaded');
+    } catch (err) { UI.toast(err.message, true); }
+  };
+
+  $('restoreFile').onchange = function () {
+    var file = this.files && this.files[0];
+    if (!file) return;
+    var input = this;
+    var reader = new FileReader();
+    reader.onload = async function () {
+      try {
+        if (!(await UI.confirm('Restore data from "' + file.name + '"? Current browser data will be replaced.', 'Restore backup'))) {
+          input.value = '';
+          return;
+        }
+        var count = await DB.importBackup(reader.result);
+        UI.toast('Restored ' + count + ' collections. Reloading...');
+        setTimeout(function () { location.reload(); }, 900);
+      } catch (err) {
+        input.value = '';
+        UI.toast(err.message, true);
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  $('pwForm').onsubmit = async function (e) {
+    e.preventDefault();
+    $('pwErr').textContent = '';
+    try {
+      var d = UI.formData(this);
+      if (!d.curPw) throw new Error('Please enter your current password.');
+      if (d.newPw !== d.newPw2) throw new Error('The two new passwords do not match.');
+      await Auth.login(me.username, d.curPw);
+      await Auth.setPassword(me.id, d.newPw);
+      this.reset();
+      UI.toast('Password changed successfully');
+    } catch (err) {
+      $('pwErr').textContent = err.message === 'Wrong username or password.' ? 'Current password is incorrect.' : err.message;
+    }
+  };
+
+  $('recBtn').onclick = async function () {
+    if (!(await UI.confirm('Generate a new owner recovery code? Your old recovery code will stop working.', 'Generate code'))) return;
+    try {
+      var code = await Auth._newRecovery();
+      UI.modal({
+        title: 'New Recovery Code',
+        html: '<p>Save this code somewhere safe. It is shown <b>only once</b>.</p><div class="code-box" id="newRec"></div>',
+        extra: [{ text: 'Copy code', onClick: function () { try { navigator.clipboard.writeText(code); UI.toast('Copied'); } catch (e) {} } }],
+        onOpen: function (f) { f.querySelector('#newRec').textContent = code; }
+      });
+    } catch (err) { UI.toast(err.message, true); }
+  };
+
+  await load();
+})();
+</script>
+</body></html>

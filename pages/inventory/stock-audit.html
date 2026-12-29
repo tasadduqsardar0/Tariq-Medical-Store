@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Stock Audit - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="stock-audit" data-title="Stock Audit">
+<main id="page-content">
+  <div id="listView">
+    <div class="page-head"><div><h1>Stock Audit</h1><p>Count the stock on the shelf and compare it with the system.</p></div><button class="btn" id="start">+ Start New Audit</button></div>
+    <div class="card">
+      <div class="table-wrap"><table><thead><tr><th>Audit</th><th>Date</th><th>Scope</th><th>Status</th><th>Counted</th><th>Differences</th><th>Net value</th><th>By</th><th></th></tr></thead><tbody id="arows"></tbody></table></div>
+      <div id="aempty" class="empty"></div>
+    </div>
+  </div>
+  <div id="detailView" style="display:none">
+    <div class="page-head"><div><h1 id="dTitle"></h1><p id="dSub"></p></div><div id="dActions"></div></div>
+    <div class="card">
+      <div id="progress" style="margin-bottom:10px"></div>
+      <div class="toolbar"><input class="input" id="dq" placeholder="Search medicine or batch"><div class="tabs" id="dtabs" style="margin:0"></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Batch</th><th>Expiry</th><th>System quantity</th><th>Counted</th><th>Difference</th><th>Value at cost</th></tr></thead><tbody id="drows"></tbody></table></div>
+      <div id="dempty" class="empty"></div>
+    </div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var me = await Auth.current();
+  var S = { audit: null, items: [], meds: {}, batches: {}, cats: [], users: {}, q: '', f: 'all' };
+  var auditId = new URLSearchParams(location.search).get('audit');
+  async function base() {
+    S.meds = {}; (await DB.all('medicines')).forEach(function (m) { S.meds[m.id] = m; });
+    S.batches = {}; (await DB.all('batches')).forEach(function (b) { S.batches[b.id] = b; });
+    S.cats = await DB.all('categories');
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+  }
+  function counted(it) { return it.countedQtyUnits !== null && it.countedQtyUnits !== undefined && it.countedQtyUnits !== ''; }
+  function diffOf(it) { return counted(it) ? it.countedQtyUnits - it.systemQtyUnits : null; }
+  function valueOf(it) {
+    var d = diffOf(it); if (d === null || d === 0) return 0;
+    var c = Stock.costOf(S.batches[it.batchId], S.meds[it.medicineId], Math.abs(d)); return c === null ? 0 : (d < 0 ? -c : c);
+  }
+  function money(v) { return (v < 0 ? '- ' : v > 0 ? '+ ' : '') + Utils.rs(Math.abs(v)); }
+  function chip(a) { return a.status === 'open' ? '<span class="chip soon">Open</span>' : '<span class="chip">Closed</span>'; }
+
+  // ---------------- list of audits
+  async function showList() {
+    await base();
+    var audits = (await DB.all('stockAudits')).sort(function (a, b) { return new Date(b.createdAt) - new Date(a.createdAt); });
+    var all = await DB.all('stockAuditItems'), by = {};
+    all.forEach(function (it) { (by[it.auditId] = by[it.auditId] || []).push(it); });
+    $('arows').innerHTML = audits.map(function (a) {
+      var items = by[a.id] || [], c = items.filter(counted), diffs = c.filter(function (i) { return diffOf(i) !== 0; });
+      var net = 0; c.forEach(function (i) { net += valueOf(i); });
+      return '<tr><td><b>' + esc(a.auditNumber) + '</b></td><td>' + Utils.dateText(a.createdAt) + '</td><td>' + esc(a.scope || 'All stock') + '</td><td>' + chip(a) + '</td>' +
+        '<td>' + c.length + ' of ' + items.length + '</td><td>' + diffs.length + '</td><td>' + (c.length ? money(net) : '-') + '</td><td>' + esc(S.users[a.userId] || '-') + '</td>' +
+        '<td class="actions"><a class="btn btn-outline btn-sm" href="stock-audit.html?audit=' + a.id + '">' + (a.status === 'open' ? 'Continue' : 'View') + '</a></td></tr>';
+    }).join('');
+    $('aempty').style.display = audits.length ? 'none' : 'block';
+    $('aempty').textContent = 'No audits yet. Click "+ Start New Audit" to count your stock.';
+    $('start').onclick = startForm;
+  }
+  function startForm() {
+    var cats = '<option value="">All stock</option>' + S.cats.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + '</option>'; }).join('');
+    UI.modal({ title: 'Start New Audit', submitText: 'Start audit',
+      html: '<div class="field"><label>What do you want to count?</label><select class="input" name="scope">' + cats + '</select></div><div class="field"><label>Note (optional)</label><input class="input" name="note" placeholder="e.g. Monthly count"></div>' +
+        '<p class="small">The system quantity of every batch with stock is saved now. You then type what you really count on the shelf.</p>',
+      onSubmit: async function (form) {
+        var d = UI.formData(form), open = (await DB.all('stockAudits')).filter(function (a) { return a.status === 'open'; })[0];
+        if (open) throw new Error('Audit ' + open.auditNumber + ' is still open. Finish or cancel it first.');
+        var batches = (await DB.all('batches')).filter(function (b) {
+          var m = S.meds[b.medicineId]; return (Math.floor(Number(b.qty) || 0) > 0) && m && (!d.scope || m.categoryId === d.scope);
+        });
+        if (!batches.length) throw new Error('There is no stock to count in this selection.');
+        var cat = S.cats.filter(function (c) { return c.id === d.scope; })[0];
+        var a = await DB.add('stockAudits', { auditNumber: await DB.nextNumber('audit'), auditDate: Utils.today(), status: 'open', scope: cat ? cat.name : 'All stock', note: d.note, userId: me.id });
+        await DB.addMany('stockAuditItems', batches.map(function (b) { return { auditId: a.id, batchId: b.id, medicineId: b.medicineId, systemQtyUnits: Math.floor(Number(b.qty) || 0), countedQtyUnits: null, differenceUnits: null }; }));
+        location.href = 'stock-audit.html?audit=' + a.id; return false;
+      } });
+  }
+
+  // ---------------- one audit
+  async function showDetail(id) {
+    await base();
+    S.audit = await DB.get('stockAudits', id);
+    if (!S.audit) { location.replace('stock-audit.html'); return; }
+    S.items = await DB.find('stockAuditItems', function (i) { return i.auditId === id; });
+    S.items.sort(function (a, b) { var x = S.meds[a.medicineId], y = S.meds[b.medicineId]; return ((x && x.name) || '').localeCompare((y && y.name) || '') || 0; });
+    $('listView').style.display = 'none'; $('detailView').style.display = '';
+    var a = S.audit;
+    $('dTitle').textContent = a.auditNumber + ' - ' + (a.scope || 'All stock');
+    $('dSub').innerHTML = '<a href="stock-audit.html">All audits</a> | Started ' + Utils.dateText(a.createdAt) + ' by ' + esc(S.users[a.userId] || '-') + ' | ' + (a.status === 'open' ? 'Open' : 'Closed' + (a.applied ? ' (differences applied to stock)' : ' (stock not changed)')) + (a.note ? ' | ' + esc(a.note) : '');
+    $('dActions').innerHTML = a.status === 'open' ? '<button class="btn btn-outline" id="fillAll">Set uncounted = system quantity</button> <button class="btn btn-outline" id="cancel">Cancel audit</button> <button class="btn" id="finish">Finish audit</button>' : '';
+    if (a.status === 'open') { $('fillAll').onclick = fillAll; $('cancel').onclick = cancelAudit; $('finish').onclick = finish; }
+    renderDetail();
+  }
+  function totals() {
+    var c = S.items.filter(counted), sh = 0, ex = 0, shN = 0, exN = 0;
+    c.forEach(function (i) { var d = diffOf(i), v = valueOf(i); if (d < 0) { shN++; sh += v; } else if (d > 0) { exN++; ex += v; } });
+    return { total: S.items.length, counted: c.length, shN: shN, exN: exN, shortage: sh, excess: ex };
+  }
+  function diffCell(it) {
+    var d = diffOf(it), m = S.meds[it.medicineId]; if (d === null) return '<span class="small">not counted</span>';
+    if (d === 0) return '<span class="chip">Matches</span>';
+    return '<b style="color:' + (d < 0 ? 'var(--danger)' : 'var(--pd)') + '">' + (d < 0 ? '- ' : '+ ') + esc(Utils.stockText(Math.abs(d), m)) + '</b>';
+  }
+  function progress() {
+    var t = totals(), pct = t.total ? Math.round(t.counted * 100 / t.total) : 0;
+    $('progress').innerHTML = '<b>' + t.counted + ' of ' + t.total + ' batches counted (' + pct + '%)</b> <span class="small"> | Shortages: ' + t.shN + ' (' + money(t.shortage) + ') | Excess: ' + t.exN + ' (' + money(t.excess) + ')</span>' +
+      '<div style="height:6px;background:var(--pl);border-radius:4px;margin-top:6px"><div style="height:6px;width:' + pct + '%;background:var(--p);border-radius:4px"></div></div>';
+    var diffs = S.items.filter(function (i) { return counted(i) && diffOf(i) !== 0; }).length;
+    $('dtabs').innerHTML = [['all', 'All', S.items.length], ['todo', 'Not counted', t.total - t.counted], ['diff', 'Differences', diffs]].map(function (x) {
+      return '<button type="button" class="tab' + (S.f === x[0] ? ' on' : '') + '" data-f="' + x[0] + '">' + x[1] + ' (' + x[2] + ')</button>'; }).join('');
+  }
+  function renderDetail() {
+    progress();
+    var open = S.audit.status === 'open', q = S.q.toLowerCase();
+    var list = S.items.filter(function (it) {
+      var m = S.meds[it.medicineId] || {}, b = S.batches[it.batchId] || {};
+      if (S.f === 'todo' && counted(it)) return false;
+      if (S.f === 'diff' && !(counted(it) && diffOf(it) !== 0)) return false;
+      return !q || ((m.name || '') + ' ' + (b.batchNo || '')).toLowerCase().indexOf(q) >= 0;
+    });
+    $('drows').innerHTML = list.map(function (it) {
+      var m = S.meds[it.medicineId] || {}, b = S.batches[it.batchId] || {}, upp = Stock.unitsPerPack(m), c = counted(it) ? it.countedQtyUnits : null;
+      var loose = upp > 1 && (m.allowLoose || it.systemQtyUnits % upp !== 0), cell;
+      if (open) {
+        cell = '<input class="input cnt" type="number" min="0" step="1" data-id="' + it.id + '" data-k="p" value="' + (c === null ? '' : Math.floor(c / upp)) + '" placeholder="' + esc(Utils.plural(m.packLabel || 'Pack', 2)) + '" style="width:84px"> ' +
+          (loose ? '<input class="input cnt" type="number" min="0" step="1" data-id="' + it.id + '" data-k="l" value="' + (c === null ? '' : c % upp) + '" placeholder="' + esc(Utils.plural(m.looseLabel || 'Unit', 2)) + '" style="width:84px">' : '');
+      } else cell = c === null ? '<span class="small">not counted</span>' : esc(Utils.stockText(c, m));
+      var v = valueOf(it);
+      return '<tr data-row="' + it.id + '"><td><b>' + esc(m.name || 'Unknown medicine') + '</b><div class="small">' + esc(m.strength || '') + '</div></td><td>' + esc(b.batchNo || '-') + '</td><td>' + esc(Utils.expiryText(b.expiry)) + '</td>' +
+        '<td>' + esc(Utils.stockText(it.systemQtyUnits, m)) + '</td><td>' + cell + '</td><td data-diff>' + diffCell(it) + '</td><td data-val>' + (v ? money(v) : '-') + '</td></tr>';
+    }).join('');
+    $('dempty').style.display = list.length ? 'none' : 'block';
+    $('dempty').textContent = S.items.length ? 'Nothing matches your search or filter.' : 'This audit has no items.';
+  }
+  // typing a count saves it at once
+  $('drows').addEventListener('change', async function (e) {
+    var inp = e.target.closest('.cnt'); if (!inp || S.audit.status !== 'open') return;
+    var tr = inp.closest('tr'), it = S.items.filter(function (x) { return x.id === inp.dataset.id; })[0], m = S.meds[it.medicineId] || {}, upp = Stock.unitsPerPack(m);
+    var p = tr.querySelector('[data-k=p]').value.trim(), lEl = tr.querySelector('[data-k=l]'), l = lEl ? lEl.value.trim() : '';
+    try {
+      var cnt = null;
+      if (p !== '' || l !== '') {
+        var np = p === '' ? 0 : Number(p), nl = l === '' ? 0 : Number(l);
+        if (!Number.isInteger(np) || np < 0 || !Number.isInteger(nl) || nl < 0) throw new Error('Counted quantity must be a whole number (0 or more).');
+        cnt = np * upp + nl;
+      }
+      await DB.update('stockAuditItems', it.id, { countedQtyUnits: cnt, differenceUnits: cnt === null ? null : cnt - it.systemQtyUnits });
+      it.countedQtyUnits = cnt; it.differenceUnits = cnt === null ? null : cnt - it.systemQtyUnits;
+      tr.querySelector('[data-diff]').innerHTML = diffCell(it); var v = valueOf(it); tr.querySelector('[data-val]').textContent = v ? money(v) : '-';
+      progress();
+    } catch (x) { UI.toast(x.message, true); }
+  });
+  async function fillAll() {
+    var n = S.items.filter(function (i) { return !counted(i); }).length;
+    if (!n) return UI.toast('Every batch is already counted.');
+    if (!(await UI.confirm('Set the counted quantity of the ' + n + ' uncounted batch(es) equal to the system quantity? Use this only for stock you have really checked.', 'Set them'))) return;
+    await DB.updateWhere('stockAuditItems', function (r) { return r.auditId === S.audit.id && (r.countedQtyUnits === null || r.countedQtyUnits === undefined); }, function (r) { return { countedQtyUnits: r.systemQtyUnits, differenceUnits: 0 }; });
+    await showDetail(S.audit.id);
+  }
+  async function cancelAudit() {
+    if (!(await UI.confirm('Cancel ' + S.audit.auditNumber + '? All counts you typed will be deleted. Stock is not changed.', 'Cancel audit'))) return;
+    await DB.removeWhere('stockAuditItems', function (r) { return r.auditId === S.audit.id; }); await DB.remove('stockAudits', S.audit.id);
+    location.href = 'stock-audit.html';
+  }
+  function finish() {
+    var t = totals();
+    UI.modal({ title: 'Finish ' + S.audit.auditNumber, submitText: 'Finish audit',
+      html: '<p><b>' + t.counted + '</b> of <b>' + t.total + '</b> batches counted.' + (t.total > t.counted ? ' The ' + (t.total - t.counted) + ' uncounted batch(es) are ignored.' : '') + '</p>' +
+        '<p>Shortages: <b>' + t.shN + '</b> (' + money(t.shortage) + '). Excess: <b>' + t.exN + '</b> (' + money(t.excess) + ').</p>' +
+        '<div class="check"><input type="radio" name="mode" value="apply" id="m1" checked><label for="m1" style="margin:0">Apply the differences to stock (each one is recorded as an adjustment)</label></div>' +
+        '<div class="check"><input type="radio" name="mode" value="close" id="m2"><label for="m2" style="margin:0">Close the audit without changing stock</label></div>' +
+        '<p class="small">Sales made while you were counting are taken care of: only the difference you found is applied to the current stock.</p>',
+      onSubmit: async function (form) {
+        var apply = form.elements['mode'].value === 'apply', n = 0, a = S.audit;
+        if (apply) {
+          for (var i = 0; i < S.items.length; i++) {
+            var it = S.items[i], d = diffOf(it); if (d === null || d === 0) continue;
+            var b = await DB.get('batches', it.batchId); if (!b) continue;
+            var cur = Math.floor(Number(b.qty) || 0), nq = Math.max(0, cur + d); if (nq === cur) continue;
+            await Stock.adjust({ batch: b, newQty: nq, type: 'correction', reason: 'Stock audit ' + a.auditNumber, userId: me.id, movementType: 'audit' }); n++;
+          }
+        }
+        await DB.update('stockAudits', a.id, { status: 'closed', closedAt: new Date().toISOString(), applied: apply, appliedCount: n });
+        UI.toast(apply ? n + ' adjustment(s) applied' : 'Audit closed, stock not changed'); await showDetail(a.id);
+      } });
+  }
+  $('dtabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; renderDetail(); } };
+  $('dq').oninput = function () { S.q = this.value.trim(); renderDetail(); };
+  if (auditId) await showDetail(auditId); else await showList();
+})();
+</script>
+</body></html>

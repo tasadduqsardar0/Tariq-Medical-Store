@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<link rel="stylesheet" href="../../css/print.css">
+<title>Low Stock - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="low-stock" data-title="Low Stock">
+<main id="page-content">
+  <div class="print-head" id="ph"></div>
+  <div class="page-head"><div><h1>Low Stock</h1><p id="sum">Medicines that are out of stock or at their minimum.</p></div>
+    <div class="no-print"><button class="btn btn-outline" id="print">Print list</button> <a class="btn disabled" title="Available after Purchasing is built (Step 11)">Create Purchase Order</a></div></div>
+  <div class="card">
+    <div class="toolbar"><input class="input" id="q" placeholder="Search by name, salt or company"><div class="tabs" id="tabs" style="margin:0"></div></div>
+    <div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Stock now</th><th>Minimum</th><th>Status</th><th>Suggested order</th><th class="no-print"></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+    <p class="small">Suggested order = enough packs to reach twice the minimum stock. Expired stock is not counted.</p>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var S = { list: [], q: '', f: 'all' };
+  async function load() {
+    var near = Number(await DB.getSetting('nearExpiryDays', 30)) || 30;
+    var meds = await DB.all('medicines'), an = Stock.analyze(meds, await DB.all('batches'), near);
+    S.list = [];
+    meds.forEach(function (m) {
+      var rec = an.byMed[m.id], f = Stock.flags(m, rec); if (!f.low) return;
+      var upp = Stock.unitsPerPack(m), min = Stock.minPacks(m), packs = rec.sellable / upp;
+      S.list.push({ m: m, rec: rec, out: f.out, min: min, ratio: min ? packs / min : 0, need: Math.max(1, Math.ceil(2 * min - packs)) });
+    });
+    S.list.sort(function (a, b) { return (b.out - a.out) || (a.ratio - b.ratio) || a.m.name.localeCompare(b.m.name); });
+    var outN = S.list.filter(function (x) { return x.out; }).length;
+    $('sum').textContent = S.list.length ? S.list.length + ' medicine' + (S.list.length === 1 ? '' : 's') + ' need ordering (' + outN + ' out of stock).' : 'Nothing is low on stock right now.';
+    $('ph').innerHTML = '<h1>Tariq Medical Store - Low Stock List</h1><p>Main Bazaar, Hujra Shah Muqeem</p><p>' + Utils.dateText(new Date()) + '</p>';
+    render();
+  }
+  function render() {
+    var q = S.q.toLowerCase();
+    $('tabs').innerHTML = [['all', 'All low stock', S.list.length], ['out', 'Out of stock', S.list.filter(function (x) { return x.out; }).length]].map(function (t) {
+      return '<button type="button" class="tab' + (S.f === t[0] ? ' on' : '') + '" data-f="' + t[0] + '">' + t[1] + ' (' + t[2] + ')</button>';
+    }).join('');
+    var rows = S.list.filter(function (x) { return (S.f === 'all' || x.out) && (!q || [x.m.name, x.m.generic, x.m.manufacturer].join(' ').toLowerCase().indexOf(q) >= 0); });
+    $('rows').innerHTML = rows.map(function (x) {
+      var pk = x.m.packLabel || 'Pack';
+      return '<tr><td><b>' + esc(x.m.name) + '</b><div class="small">' + esc([x.m.generic, x.m.manufacturer].filter(Boolean).join(' | ')) + '</div></td>' +
+        '<td>' + esc(Utils.stockText(x.rec.sellable, x.m)) + '</td><td>' + x.min + ' ' + esc(Utils.plural(pk, x.min)) + '</td>' +
+        '<td>' + (x.out ? '<span class="chip low">Out of stock</span>' : '<span class="chip low">Low stock</span>') + '</td>' +
+        '<td><b>' + x.need + ' ' + esc(Utils.plural(pk, x.need)) + '</b></td><td class="no-print"><a href="substitutes.html?medicine=' + x.m.id + '">Find substitute</a></td></tr>';
+    }).join('');
+    $('empty').style.display = rows.length ? 'none' : 'block';
+    $('empty').textContent = S.list.length ? 'No medicines match your search or filter.' : 'Nothing is low on stock right now.';
+  }
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-f]'); if (b) { S.f = b.dataset.f; render(); } };
+  $('print').onclick = function () { window.print(); };
+  await load();
+})();
+</script>
+</body></html>

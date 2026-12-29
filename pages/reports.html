@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../css/variables.css">
+<link rel="stylesheet" href="../css/base.css">
+<link rel="stylesheet" href="../css/layout.css">
+<link rel="stylesheet" href="../css/components.css">
+<title>Reports - Tariq Medical Store</title>
+<style>
+  .r{text-align:right}
+  .kpi.loss{background:var(--danger);border-color:var(--danger);color:#fff}
+  .kpi.loss small{color:#fde0e1}
+</style>
+</head>
+<body data-root="../" data-page="reports" data-title="Reports">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Reports</h1><p>Sales, top medicines, stock valuation, supplier payables, customer udhaar, and prescription analytics.</p></div>
+    <div>
+      <button class="btn btn-outline" id="csvBtn">Export CSV</button>
+      <button class="btn" id="printBtn">Print Report</button>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:12px">
+    <div class="toolbar" style="margin:0">
+      <select class="input" id="period" style="max-width:190px">
+        <option value="month">This month</option>
+        <option value="today">Today</option>
+        <option value="yesterday">Yesterday</option>
+        <option value="week">Last 7 days</option>
+        <option value="lastmonth">Last month</option>
+        <option value="all">All time</option>
+        <option value="custom">Choose dates</option>
+      </select>
+      <span id="dates" style="display:none">
+        <input class="input" type="date" id="from" style="max-width:155px;display:inline-block"> to
+        <input class="input" type="date" id="to" style="max-width:155px;display:inline-block">
+      </span>
+      <input class="input" id="q" placeholder="Filter table rows...">
+      <span class="small" id="rangeText"></span>
+    </div>
+  </div>
+
+  <div class="tabs" id="rtabs">
+    <button type="button" class="tab on" data-t="sales">Sales &amp; Profit</button>
+    <button type="button" class="tab" data-t="top">Top Medicines</button>
+    <button type="button" class="tab" data-t="inventory">Inventory &amp; Stock</button>
+    <button type="button" class="tab" data-t="purchasing">Suppliers &amp; Purchasing</button>
+    <button type="button" class="tab" data-t="customers">Customers &amp; Udhaar</button>
+    <button type="button" class="tab" data-t="prescriptions">Prescriptions &amp; Controlled</button>
+  </div>
+
+  <div class="grid" id="kpis"></div>
+  <div id="body"></div>
+</main>
+<script src="../js/core/storage.js"></script>
+<script src="../js/core/auth.js"></script>
+<script src="../js/core/layout.js"></script>
+<script src="../js/core/utils.js"></script>
+<script src="../js/core/stock.js"></script>
+<script src="../js/core/ui.js"></script>
+<script src="../js/modules/reports.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var S = { tab: 'sales', period: 'month', from: '', to: '', q: '', bounds: ['', ''], data: null };
+
+  var MOVE_NAMES = {
+    opening: 'Opening stock', purchase: 'Goods received', sale: 'Sales',
+    sale_return: 'Sales returns', purchase_return: 'Purchase returns',
+    adjustment: 'Adjustments', disposal: 'Disposals', audit: 'Stock audits'
+  };
+
+  function kpiHtml(items) {
+    return items.map(function (k) {
+      return '<div class="card kpi ' + (k.cls || '') + '"><small>' + esc(k.label) + '</small><b>' + esc(k.value) + '</b>' + (k.sub ? '<small>' + esc(k.sub) + '</small>' : '') + '</div>';
+    }).join('');
+  }
+
+  function matchQ(parts) {
+    if (!S.q) return true;
+    return parts.join(' ').toLowerCase().indexOf(S.q.toLowerCase()) >= 0;
+  }
+
+  function renderSales(d) {
+    var s = d.sales, loss = s.netProfit < 0;
+    $('kpis').innerHTML = kpiHtml([
+      { label: 'Net sales', value: rs(s.netSales), sub: s.invoiceCount + ' invoice(s), ' + s.returnCount + ' return(s)' },
+      { label: 'Gross profit', value: rs(s.grossProfit), sub: 'Discounts: ' + rs(s.discounts) },
+      { label: 'Operating expenses', value: rs(s.expensesTotal) },
+      { label: loss ? 'Net loss' : 'Net profit', value: (loss ? '- ' : '') + rs(Math.abs(s.netProfit)), cls: loss ? 'loss' : 'primary', sub: s.netSales > 0 ? 'Margin ' + Math.round(s.netProfit / s.netSales * 1000) / 10 + '%' : '' }
+    ]);
+
+    var rows = s.dailyRows.filter(function (r) { return matchQ([r.date, Utils.dateText(r.date + 'T12:00:00')]); });
+    var dailyTbl = rows.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Date</th><th class="r">Invoices</th><th class="r">Gross</th><th class="r">Returns</th><th class="r">Net Sales</th><th class="r">Gross Profit</th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          return '<tr><td><b>' + Utils.dateText(r.date + 'T12:00:00') + '</b></td><td class="r">' + r.invoices + '</td><td class="r">' + rs(r.gross) + '</td><td class="r">' + rs(r.returns) + '</td><td class="r"><b>' + rs(r.netSales) + '</b></td><td class="r">' + rs(r.profit) + '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '<div class="empty">No sales in this period.</div>';
+
+    var payCard = '<div class="card" style="margin-bottom:12px"><h2>Payment Methods</h2>' +
+      '<div class="kv"><span>Cash</span><b>' + rs(s.payMap.cash) + '</b></div>' +
+      '<div class="kv"><span>Card</span><b>' + rs(s.payMap.card) + '</b></div>' +
+      '<div class="kv"><span>Udhaar (credit)</span><b>' + rs(s.payMap.credit) + '</b></div></div>';
+
+    var staffCard = '<div class="card"><h2>Sales by Staff</h2>' +
+      (s.cashierRows.length ? s.cashierRows.map(function (c) {
+        return '<div class="list-row"><div class="grow"><b>' + esc(c.name) + '</b><small>' + c.invoices + ' invoice(s)</small></div><div style="text-align:right"><b>' + rs(c.netSales) + '</b><div class="small">Profit ' + rs(c.profit) + '</div></div></div>';
+      }).join('') : '<div class="empty">No staff sales in this period.</div>') + '</div>';
+
+    $('body').innerHTML = '<div class="two"><div class="card"><h2>Daily Sales Breakdown</h2>' + dailyTbl + '</div><div>' + payCard + staffCard + '</div></div>';
+  }
+
+  function renderTop(d) {
+    var list = d.sales.topMeds.filter(function (m) { return matchQ([m.name, m.generic]); });
+    var totRev = Reports.r2(list.reduce(function (t, x) { return t + x.revenue; }, 0));
+    var totProf = Reports.r2(list.reduce(function (t, x) { return t + x.profit; }, 0));
+    $('kpis').innerHTML = kpiHtml([
+      { label: 'Medicines sold', value: String(list.length), cls: 'primary' },
+      { label: 'Total units sold', value: String(list.reduce(function (t, x) { return t + x.qtyUnits; }, 0)) },
+      { label: 'Item revenue', value: rs(totRev) },
+      { label: 'Item gross profit', value: rs(totProf) }
+    ]);
+
+    $('body').innerHTML = '<div class="card"><h2>Top Selling Medicines</h2>' +
+      (list.length
+        ? '<div class="table-wrap"><table><thead><tr><th>#</th><th>Medicine</th><th>Qty Sold</th><th class="r">Revenue</th><th class="r">Cost</th><th class="r">Profit</th><th class="r">Margin</th></tr></thead><tbody>' +
+          list.map(function (m, i) {
+            var qtyTxt = m.med ? Utils.stockText(m.qtyUnits, m.med) : (m.qtyUnits + ' unit(s)');
+            var margin = m.revenue > 0 ? Math.round(m.profit / m.revenue * 1000) / 10 : 0;
+            return '<tr><td>' + (i + 1) + '</td><td><b>' + esc(m.name) + '</b><div class="small">' + esc(m.generic) + '</div></td><td>' + esc(qtyTxt) + '</td><td class="r"><b>' + rs(m.revenue) + '</b></td><td class="r">' + rs(m.cost) + '</td><td class="r">' + rs(m.profit) + '</td><td class="r">' + margin + '%</td></tr>';
+          }).join('') + '</tbody></table></div>'
+        : '<div class="empty">No medicine sales in this period.</div>') + '</div>';
+  }
+
+  function renderInventory(d) {
+    var inv = d.inventory;
+    $('kpis').innerHTML = kpiHtml([
+      { label: 'Stock cost value', value: rs(inv.sellableCost), cls: 'primary', sub: inv.totalMedicines + ' medicines' },
+      { label: 'Stock retail value', value: rs(inv.sellableRetail), sub: 'Potential profit: ' + rs(inv.potentialProfit) },
+      { label: 'Near-expiry value', value: rs(inv.nearCost), sub: 'Low: ' + inv.lowCount + ' | Out: ' + inv.outCount },
+      { label: 'Expired stock value', value: rs(inv.expiredCost), cls: inv.expiredCost > 0 ? 'loss' : '' }
+    ]);
+
+    var cats = inv.categoryRows.filter(function (c) { return matchQ([c.category]); });
+    var catTbl = cats.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Category</th><th class="r">Medicines</th><th class="r">Sellable Units</th><th class="r">Cost Value</th><th class="r">Retail Value</th></tr></thead><tbody>' +
+        cats.map(function (c) {
+          return '<tr><td><b>' + esc(c.category) + '</b></td><td class="r">' + c.medicines + '</td><td class="r">' + c.sellableUnits + '</td><td class="r">' + rs(c.costValue) + '</td><td class="r"><b>' + rs(c.retailValue) + '</b></td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '<div class="empty">No categories found.</div>';
+
+    var mvCard = '<div class="card"><h2>Stock Movements (Selected Period)</h2>' +
+      (inv.moveRows.length ? inv.moveRows.map(function (mv) {
+        return '<div class="list-row"><div class="grow"><b>' + esc(MOVE_NAMES[mv.type] || mv.type) + '</b><small>' + mv.count + ' transaction(s)</small></div><b>' + (mv.netUnits > 0 ? '+' : '') + mv.netUnits + ' units</b></div>';
+      }).join('') : '<div class="empty">No stock movements in this period.</div>') + '</div>';
+
+    $('body').innerHTML = '<div class="two"><div class="card"><h2>Inventory Valuation by Category</h2>' + catTbl + '</div>' + mvCard + '</div>';
+  }
+
+  function renderPurchasing(d) {
+    var p = d.purchasing;
+    $('kpis').innerHTML = kpiHtml([
+      { label: 'Goods received (period)', value: rs(p.periodBought), sub: p.supplierCount + ' suppliers' },
+      { label: 'Paid to suppliers', value: rs(p.periodPaid) },
+      { label: 'Purchase returns', value: rs(p.periodReturned) },
+      { label: 'Total payable (all time)', value: rs(p.totalOwed), cls: 'primary' }
+    ]);
+
+    var rows = p.supplierRows.filter(function (s) { return matchQ([s.name, s.company]); });
+    $('body').innerHTML = '<div class="card"><h2>Supplier Balances &amp; Activity</h2>' +
+      (rows.length
+        ? '<div class="table-wrap"><table><thead><tr><th>Supplier</th><th class="r">Open POs</th><th class="r">Bought (Period)</th><th class="r">Paid (Period)</th><th class="r">Total Bought</th><th class="r">Balance Owed</th></tr></thead><tbody>' +
+          rows.map(function (s) {
+            return '<tr><td><b>' + esc(s.name) + '</b>' + (s.company ? '<div class="small">' + esc(s.company) + '</div>' : '') + '</td><td class="r">' + s.openPOs + '</td><td class="r">' + rs(s.periodBought) + '</td><td class="r">' + rs(s.periodPaid) + '</td><td class="r">' + rs(s.boughtAll) + '</td><td class="r"><b>' + (s.owed < 0 ? rs(-s.owed) + ' adv' : rs(s.owed)) + '</b></td></tr>';
+          }).join('') + '</tbody></table></div>'
+        : '<div class="empty">No suppliers match your search.</div>') + '</div>';
+  }
+
+  function renderCustomers(d) {
+    var c = d.customers;
+    $('kpis').innerHTML = kpiHtml([
+      { label: 'Total Udhaar receivable', value: rs(c.totalReceivable), cls: 'primary', sub: c.customerCount + ' customers' },
+      { label: 'Credit sales (period)', value: rs(c.periodCreditSales) },
+      { label: 'Udhaar collected (period)', value: rs(c.periodPayments) },
+      { label: 'Over credit limit', value: String(c.overLimitCount), cls: c.overLimitCount > 0 ? 'loss' : '' }
+    ]);
+
+    var rows = c.customerRows.filter(function (x) { return matchQ([x.name, x.phone]); });
+    $('body').innerHTML = '<div class="card"><h2>Customer Udhaar &amp; Credit Report</h2>' +
+      (rows.length
+        ? '<div class="table-wrap"><table><thead><tr><th>Customer</th><th>Phone</th><th class="r">Credit Sales</th><th class="r">Paid (Period)</th><th class="r">Credit Limit</th><th class="r">Current Balance</th></tr></thead><tbody>' +
+          rows.map(function (x) {
+            var over = x.creditLimit > 0 && x.balance > x.creditLimit;
+            return '<tr><td><b>' + esc(x.name) + '</b>' + (over ? ' <span class="chip low">Over limit</span>' : '') + '</td><td>' + esc(x.phone || '-') + '</td><td class="r">' + rs(x.periodCredit) + '</td><td class="r">' + rs(x.periodPaid) + '</td><td class="r">' + (x.creditLimit > 0 ? rs(x.creditLimit) : '-') + '</td><td class="r"><b>' + rs(x.balance) + '</b></td></tr>';
+          }).join('') + '</tbody></table></div>'
+        : '<div class="empty">No customers found.</div>') + '</div>';
+  }
+
+  function renderPrescriptions(d) {
+    var p = d.prescriptions;
+    $('kpis').innerHTML = kpiHtml([
+      { label: 'Prescriptions (period)', value: String(p.totalRx), cls: 'primary' },
+      { label: 'Dispensed / Partial', value: String(p.status.dispensed + p.status.partial), sub: 'Pending: ' + p.status.pending },
+      { label: 'Controlled drug logs', value: String(p.controlledEntries) },
+      { label: 'Cancelled Rx', value: String(p.status.cancelled) }
+    ]);
+
+    var docs = p.doctorRows.filter(function (x) { return matchQ([x.doctor, x.clinic]); });
+    var docTbl = docs.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Doctor</th><th>Clinic</th><th class="r">Total Rx</th><th class="r">Dispensed / Partial</th></tr></thead><tbody>' +
+        docs.map(function (x) {
+          return '<tr><td><b>' + esc(x.doctor) + '</b></td><td>' + esc(x.clinic || '-') + '</td><td class="r">' + x.count + '</td><td class="r">' + x.dispensed + '</td></tr>';
+        }).join('') + '</tbody></table></div>'
+      : '<div class="empty">No prescriptions in this period.</div>';
+
+    var ctrls = p.controlledRows.filter(function (x) { return matchQ([x.medicine]); });
+    var ctrlCard = '<div class="card"><h2>Controlled Drugs Summary</h2>' +
+      (ctrls.length ? ctrls.map(function (x) {
+        var qtyTxt = x.med ? Utils.stockText(x.qtyUnits, x.med) : (x.qtyUnits + ' unit(s)');
+        return '<div class="list-row"><div class="grow"><b>' + esc(x.medicine) + '</b><small>' + x.entries + ' register entr' + (x.entries === 1 ? 'y' : 'ies') + '</small></div><b>' + esc(qtyTxt) + '</b></div>';
+      }).join('') : '<div class="empty">No controlled drug entries in this period.</div>') + '</div>';
+
+    $('body').innerHTML = '<div class="two"><div class="card"><h2>Prescriptions by Doctor</h2>' + docTbl + '</div>' + ctrlCard + '</div>';
+  }
+
+  function drawCurrent() {
+    if (!S.data) return;
+    var map = { sales: renderSales, top: renderTop, inventory: renderInventory, purchasing: renderPurchasing, customers: renderCustomers, prescriptions: renderPrescriptions };
+    (map[S.tab] || renderSales)(S.data);
+  }
+
+  async function refresh() {
+    S.bounds = Reports.dateBounds(S.period, S.from, S.to);
+    $('rangeText').textContent = Reports.rangeLabel(S.bounds);
+    S.data = await Reports.computeAll(S.bounds[0], S.bounds[1]);
+    drawCurrent();
+  }
+
+  function exportActiveCsv() {
+    if (!S.data) return;
+    var d = S.data, stamp = Utils.today();
+    if (S.tab === 'sales') {
+      Reports.exportCsv('sales-report-' + stamp + '.csv', ['Date', 'Invoices', 'Gross Sales', 'Discounts', 'Returns', 'Net Sales', 'Gross Profit'],
+        d.sales.dailyRows.map(function (r) { return [r.date, r.invoices, r.gross, r.discounts, r.returns, r.netSales, r.profit]; }));
+    } else if (S.tab === 'top') {
+      Reports.exportCsv('top-medicines-' + stamp + '.csv', ['Medicine', 'Generic', 'Units Sold', 'Revenue', 'Cost', 'Profit'],
+        d.sales.topMeds.map(function (m) { return [m.name, m.generic, m.qtyUnits, m.revenue, m.cost, m.profit]; }));
+    } else if (S.tab === 'inventory') {
+      Reports.exportCsv('inventory-valuation-' + stamp + '.csv', ['Category', 'Medicines', 'Sellable Units', 'Cost Value', 'Retail Value'],
+        d.inventory.categoryRows.map(function (c) { return [c.category, c.medicines, c.sellableUnits, c.costValue, c.retailValue]; }));
+    } else if (S.tab === 'purchasing') {
+      Reports.exportCsv('supplier-report-' + stamp + '.csv', ['Supplier', 'Company', 'Open POs', 'Period Bought', 'Period Paid', 'Total Bought', 'Balance Owed'],
+        d.purchasing.supplierRows.map(function (s) { return [s.name, s.company, s.openPOs, s.periodBought, s.periodPaid, s.boughtAll, s.owed]; }));
+    } else if (S.tab === 'customers') {
+      Reports.exportCsv('customer-udhaar-' + stamp + '.csv', ['Customer', 'Phone', 'Credit Sales', 'Paid', 'Credit Limit', 'Balance'],
+        d.customers.customerRows.map(function (c) { return [c.name, c.phone, c.periodCredit, c.periodPaid, c.creditLimit, c.balance]; }));
+    } else if (S.tab === 'prescriptions') {
+      Reports.exportCsv('prescriptions-doctors-' + stamp + '.csv', ['Doctor', 'Clinic', 'Total Rx', 'Dispensed or Partial'],
+        d.prescriptions.doctorRows.map(function (x) { return [x.doctor, x.clinic, x.count, x.dispensed]; }));
+    }
+    UI.toast('CSV exported');
+  }
+
+  function printActive() {
+    var titles = { sales: 'Sales & Profit Report', top: 'Top Selling Medicines Report', inventory: 'Inventory Valuation Report', purchasing: 'Suppliers & Purchasing Report', customers: 'Customers & Udhaar Report', prescriptions: 'Prescriptions & Controlled Drugs Report' };
+    var kpiCopy = '<div class="kpis">' + Array.prototype.map.call($('kpis').children, function (el) {
+      return '<div class="kpi-box">' + el.innerHTML + '</div>';
+    }).join('') + '</div>';
+    Reports.printReport(titles[S.tab] || 'Store Report', Reports.rangeLabel(S.bounds), kpiCopy + $('body').innerHTML);
+  }
+
+  $('rtabs').onclick = function (e) {
+    var b = e.target.closest('[data-t]'); if (!b) return;
+    S.tab = b.dataset.t;
+    Array.prototype.forEach.call($('rtabs').children, function (t) { t.classList.toggle('on', t.dataset.t === S.tab); });
+    drawCurrent();
+  };
+  $('period').onchange = function () { S.period = this.value; $('dates').style.display = this.value === 'custom' ? '' : 'none'; refresh(); };
+  $('from').onchange = function () { S.from = this.value; refresh(); };
+  $('to').onchange = function () { S.to = this.value; refresh(); };
+  $('q').oninput = function () { S.q = this.value.trim(); drawCurrent(); };
+  $('csvBtn').onclick = exportActiveCsv;
+  $('printBtn').onclick = printActive;
+
+  await refresh();
+})();
+</script>
+</body></html>

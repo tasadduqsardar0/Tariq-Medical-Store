@@ -1,0 +1,8 @@
+/* Design tokens - change colors/font here and the whole site updates */
+:root{
+  --p:#0e8fa3; --pd:#0b7385; --pl:#e4f5f8;
+  --danger:#e5484d; --warn:#e69b1c;
+  --bg:#f5f8fb; --card:#ffffff; --tx:#14233a; --mu:#64748b; --bd:#e1e8f1;
+  --r:8px; --sw:250px;
+  --font:"Segoe UI",Arial,sans-serif;
+}

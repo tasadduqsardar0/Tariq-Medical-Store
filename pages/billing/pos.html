@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<link rel="stylesheet" href="../../css/receipt.css">
+<title>New Sale - Tariq Medical Store</title>
+<style>
+.pos{grid-template-columns:1fr 1.3fr}
+.big{font-size:26px;font-weight:700;color:var(--pd)}
+.qty{display:flex;align-items:center;gap:4px}.qty input{width:56px;text-align:center;padding:5px}
+.qty .btn{padding:3px 9px}
+.pay-tabs .tab{padding:5px 12px}
+.sale-err{color:var(--danger);font-size:12px}
+@media(max-width:900px){.pos{grid-template-columns:1fr}}
+</style>
+</head>
+<body data-root="../../" data-page="pos" data-title="New Sale">
+<main id="page-content">
+  <div class="page-head"><div><h1>New Sale</h1><p>Search or scan a medicine to start the bill. Press F2 to search and F9 to pay.</p></div>
+    <div><button class="btn btn-outline" id="rxBtn">Attach Rx</button> <button class="btn btn-outline" id="hold">Hold bill</button> <button class="btn btn-outline" id="clear">Clear</button></div></div>
+  <div id="resumeNote"></div>
+  <div id="rxBanner"></div>
+  <div class="two pos">
+    <div class="card">
+      <div class="field" style="margin-bottom:6px"><label for="q">Medicine name, salt or barcode</label><input class="input" id="q" placeholder="Type or scan, then press Enter" autocomplete="off"></div>
+      <div id="results"></div>
+    </div>
+    <div class="card">
+      <div class="list-row" style="padding-top:0"><div class="grow"><b id="custName">Walk-in customer</b><small id="custInfo"></small></div><button class="btn btn-outline btn-sm" id="custBtn">Change customer</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Quantity</th><th>Price</th><th>Amount</th><th></th></tr></thead><tbody id="cart"></tbody></table></div>
+      <div id="cartEmpty" class="empty">The bill is empty.</div>
+      <div id="totals"></div>
+      <div id="pay"></div>
+    </div>
+  </div>
+</main>
+<div id="receiptPrint"></div>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/billing.js"></script>
+<script src="../../js/modules/prescriptions.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var me = await Auth.current(), KEY = 'cart_tms';
+  var S = { meds: [], byId: {}, batches: [], batchesById: {}, custs: [], cart: [], customer: null, rx: null, rxDetails: null, dtype: 'amount', dval: '', method: 'cash', tender: '', split: { cash: '', card: '', credit: '' }, q: '' };
+  function save() {
+    if (!S.cart.length && !S.rx) sessionStorage.removeItem(KEY);
+    else sessionStorage.setItem(KEY, JSON.stringify({ cart: S.cart, customerId: S.customer ? S.customer.id : null, rxId: S.rx ? S.rx.id : null, dtype: S.dtype, dval: S.dval }));
+  }
+  async function reload() {
+    S.meds = await DB.all('medicines'); S.byId = {}; S.meds.forEach(function (m) { S.byId[m.id] = m; });
+    S.batches = await DB.all('batches'); S.batchesById = {}; S.batches.forEach(function (b) { S.batchesById[b.id] = b; });
+    S.custs = await DB.all('customers');
+    if (S.customer) S.customer = S.custs.filter(function (c) { return c.id === S.customer.id; })[0] || null;
+    if (S.rx) S.rx = await DB.get('prescriptions', S.rx.id);
+  }
+  function calc() { return Billing.compute(S.cart, S.byId, S.batches, { type: S.dtype, value: S.dval }); }
+  function canLoose(m) { return Stock.unitsPerPack(m) > 1 && m.allowLoose; }
+  function label(m, as) { return as === 'pack' ? (m.packLabel || 'Pack') : (m.looseLabel || 'Unit'); }
+
+  // ---------- search results
+  function renderResults() {
+    var q = S.q.toLowerCase();
+    if (!q) { $('results').innerHTML = '<div class="empty">Type a name or scan a barcode to find a medicine.</div>'; return; }
+    var list = S.meds.filter(function (m) { return [m.name, m.generic, m.strength, m.manufacturer, m.barcode].join(' ').toLowerCase().indexOf(q) >= 0; })
+      .sort(function (a, b) { return a.name.localeCompare(b.name); }).slice(0, 8);
+    $('results').innerHTML = list.length ? list.map(function (m) {
+      var have = Billing.sellableUnits(S.batches, m.id), out = have <= 0;
+      var rxTag = m.isControlled ? ' <span class="chip expired">Controlled</span>' : (m.requiresPrescription ? ' <span class="chip soon">Rx</span>' : '');
+      return '<div class="list-row"><div class="grow"><b>' + esc(m.name) + '</b>' + rxTag + (out ? ' <span class="chip low">Out of stock</span>' : '') +
+        '<small>' + esc([m.generic, m.strength, m.manufacturer].filter(Boolean).join(' | ')) + '</small>' +
+        '<small>' + rs(m.salePrice) + ' per ' + esc(label(m, 'pack')) + (canLoose(m) ? ', ' + rs(m.loosePrice) + ' per ' + esc(label(m, 'loose')) : '') + ' | In stock: ' + esc(Utils.stockText(have, m)) + '</small></div>' +
+        '<div class="actions">' + (out ? '<a class="btn btn-outline btn-sm" href="../inventory/substitutes.html?medicine=' + m.id + '">Substitutes</a>' :
+          '<button class="btn btn-sm" data-add="' + m.id + '" data-as="pack">+ ' + esc(label(m, 'pack')) + '</button>' + (canLoose(m) ? '<button class="btn btn-outline btn-sm" data-add="' + m.id + '" data-as="loose">+ ' + esc(label(m, 'loose')) + '</button>' : '')) + '</div></div>';
+    }).join('') : '<div class="empty">No medicine found.</div>';
+  }
+  // ---------- cart
+  function commit(change) {   // apply a change, keep it only if the stock allows it
+    var backup = JSON.stringify(S.cart); change();
+    var c = calc(), bad = c.lines.filter(function (x) { return x.error; })[0];
+    if (bad) { S.cart = JSON.parse(backup); UI.toast(bad.med.name + ': ' + bad.error, true); return false; }
+    save(); render(); return true;
+  }
+  function addLine(id, as) {
+    var m = S.byId[id]; if (!m || (as === 'loose' && !canLoose(m))) return;
+    commit(function () {
+      var l = S.cart.filter(function (x) { return x.medicineId === id && x.soldAs === as; })[0];
+      if (l) l.qty++; else S.cart.push({ medicineId: id, soldAs: as, qty: 1 });
+    });
+  }
+  function renderCart() {
+    var c = calc();
+    $('cart').innerHTML = c.lines.map(function (x, i) {
+      var rxTag = x.med.isControlled ? ' <span class="chip expired">Controlled</span>' : (x.med.requiresPrescription ? ' <span class="chip soon">Rx</span>' : '');
+      return '<tr><td><b>' + esc(x.med.name) + '</b>' + rxTag + '<div class="small">' + esc(x.med.strength || '') + ' ' + esc(label(x.med, x.line.soldAs)) + (x.line.soldAs === 'loose' ? ' (loose)' : '') + '</div>' + (x.error ? '<div class="sale-err">' + esc(x.error) + '</div>' : '') + '</td>' +
+        '<td><div class="qty"><button class="btn btn-outline btn-sm" data-dec="' + i + '">-</button><input class="input" type="number" min="1" step="1" value="' + x.line.qty + '" data-qty="' + i + '"><button class="btn btn-outline btn-sm" data-inc="' + i + '">+</button></div></td>' +
+        '<td>' + rs(x.price) + '</td><td><b>' + rs(x.total) + '</b></td><td><button class="btn btn-outline btn-sm" data-del="' + i + '" aria-label="Remove">x</button></td></tr>';
+    }).join('');
+    $('cartEmpty').style.display = c.lines.length ? 'none' : 'block';
+  }
+  function renderTotals() {
+    var c = calc();
+    $('totals').innerHTML = '<div class="kv"><span>Subtotal</span><span>' + rs(c.subtotal) + '</span></div>' +
+      '<div class="kv"><span>Discount</span><span style="display:flex;gap:6px;align-items:center"><select class="input" id="dtype" style="width:70px;padding:5px"><option value="amount"' + (S.dtype === 'amount' ? ' selected' : '') + '>Rs</option><option value="percent"' + (S.dtype === 'percent' ? ' selected' : '') + '>%</option></select><input class="input" id="dval" type="number" min="0" step="0.01" value="' + esc(S.dval) + '" style="width:90px;padding:5px"></span></div>' +
+      '<div class="sale-err" id="dErr">' + esc(c.discountError) + '</div><div class="kv" id="dGiven"' + (c.discount > 0 ? '' : ' style="display:none"') + '><span>Discount given</span><span>- ' + rs(c.discount) + '</span></div>' +
+      '<div class="kv"><span><b>Total</b></span><span class="big" id="total">' + rs(c.total) + '</span></div>';
+  }
+  // updates the discount message and total without re-drawing the input the user is typing in
+  function updateDiscount() {
+    var c = calc(); $('total').textContent = rs(c.total); $('dErr').textContent = c.discountError;
+    $('dGiven').style.display = c.discount > 0 ? '' : 'none'; $('dGiven').lastChild.textContent = '- ' + rs(c.discount);
+  }
+  // ---------- payment
+  function renderPay() {
+    var c = calc(), cu = S.customer, h = '<div class="tabs pay-tabs" style="margin:10px 0 8px">' + [['cash', 'Cash'], ['card', 'Card'], ['credit', 'Udhaar'], ['split', 'Split']].map(function (t) {
+      return '<button type="button" class="tab' + (S.method === t[0] ? ' on' : '') + '" data-m="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>';
+    if (S.method === 'cash') {
+      var t = S.tender === '' ? c.total : Number(S.tender), ch = r2(t - c.total);
+      h += '<div class="field"><label>Cash received</label><input class="input" id="tender" type="number" min="0" step="0.01" value="' + esc(S.tender) + '" placeholder="' + c.total + '"></div><div class="kv"><span>' + (ch < 0 ? 'Short by' : 'Change to give') + '</span><span><b id="change">' + rs(Math.abs(ch)) + '</b></span></div>';
+    } else if (S.method === 'card') h += '<p class="muted">The full amount ' + rs(c.total) + ' is paid by card.</p>';
+    else if (S.method === 'credit') h += cu ? '<p>' + rs(c.total) + ' will be added to the udhaar of <b>' + esc(cu.name) + '</b>.</p>' : '<p class="sale-err">Choose a customer first (button above).</p>';
+    else {
+      var sum = r2((Number(S.split.cash) || 0) + (Number(S.split.card) || 0) + (Number(S.split.credit) || 0));
+      h += '<div class="form-grid">' + ['cash', 'card', 'credit'].map(function (k) { return '<div class="field"><label>' + (k === 'credit' ? 'Udhaar' : k.charAt(0).toUpperCase() + k.slice(1)) + '</label><input class="input" type="number" min="0" step="0.01" data-split="' + k + '" value="' + esc(S.split[k]) + '"></div>'; }).join('') + '</div>' +
+        '<div class="kv"><span>Left to allocate</span><span><b id="left">' + rs(r2(c.total - sum)) + '</b></span></div>';
+    }
+    var warn = overLimitText(c); if (warn) h += '<div class="notice" style="margin-top:8px">' + esc(warn) + '</div>';
+    h += '<button class="btn" id="done" style="width:100%;margin-top:10px;padding:11px"' + (c.lines.length ? '' : ' disabled') + '>Complete sale (F9)</button><div class="sale-err" id="payErr" style="margin-top:6px"></div>';
+    $('pay').innerHTML = h;
+  }
+  function r2(n) { return Billing.r2(n); }
+  function creditPart(c) { return S.method === 'credit' ? c.total : S.method === 'split' ? Number(S.split.credit) || 0 : 0; }
+  function overLimitText(c) {
+    var cu = S.customer, cr = creditPart(c);
+    if (!cu || cr <= 0 || !(Number(cu.creditLimit) > 0)) return '';
+    var nb = r2((Number(cu.balance) || 0) + cr);
+    return nb > Number(cu.creditLimit) ? 'Warning: this will take ' + cu.name + "'s udhaar to " + rs(nb) + ', above the limit of ' + rs(cu.creditLimit) + '. The bill can still be made.' : '';
+  }
+  function renderCustomer() {
+    var cu = S.customer;
+    $('custName').textContent = cu ? cu.name : 'Walk-in customer';
+    $('custInfo').textContent = cu ? 'Udhaar balance ' + rs(cu.balance) + (Number(cu.creditLimit) > 0 ? ' | limit ' + rs(cu.creditLimit) : '') + (cu.phone ? ' | ' + cu.phone : '') : 'No customer selected';
+  }
+  function renderRxBanner() {
+    if (!S.rx) { $('rxBanner').innerHTML = ''; return; }
+    $('rxBanner').innerHTML = '<div class="notice" style="display:flex;justify-content:space-between;align-items:center;gap:10px">' +
+      '<div><b>Prescription ' + esc(S.rx.rxNo) + '</b> — Patient: ' + esc(S.rx.patientName) + ' | Doctor: ' + esc(S.rx.doctorName) +
+      (S.rx.patientCnic ? ' | CNIC: ' + esc(S.rx.patientCnic) : '') + '</div>' +
+      '<button type="button" class="btn btn-outline btn-sm" id="unlinkRx">Unlink Rx</button></div>';
+    $('unlinkRx').onclick = function () { S.rx = null; S.rxDetails = null; save(); render(); };
+  }
+  var rendering = false;
+  function render() { if (rendering) return; rendering = true; try { renderCart(); renderTotals(); renderPay(); renderCustomer(); renderRxBanner(); } finally { rendering = false; } }
+
+  // ---------- customer
+  function pickCustomer() {
+    var f = UI.modal({ title: 'Customer', submitText: 'Add this new customer and use it',
+      html: '<div class="field"><label>Search existing customers</label><input class="input" id="cq" placeholder="Name or phone" autocomplete="off"></div><div id="clist"></div>' +
+        '<h3>New customer</h3><div class="form-grid"><div class="field"><label>Name</label><input class="input" name="name"></div><div class="field"><label>Phone</label><input class="input" name="phone"></div></div>',
+      extra: [{ text: 'Walk-in (no customer)', onClick: function () { S.customer = null; if (S.method === 'credit') S.method = 'cash'; save(); render(); } }],
+      onOpen: function (form) {
+        function list() {
+          var q = form.querySelector('#cq').value.trim().toLowerCase();
+          var l = S.custs.filter(function (c) { return !q || (c.name + ' ' + (c.phone || '')).toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) { return a.name.localeCompare(b.name); }).slice(0, 8);
+          form.querySelector('#clist').innerHTML = l.length ? l.map(function (c) { return '<button type="button" class="list-row" data-c="' + c.id + '" style="width:100%;background:none;border:0;border-bottom:1px solid var(--bd);text-align:left;cursor:pointer;color:inherit;font:inherit"><div class="grow"><b>' + esc(c.name) + '</b><small>' + esc(c.phone || '') + '</small></div><span>' + (Number(c.balance) > 0 ? 'Owes ' + rs(c.balance) : '') + '</span></button>'; }).join('') : '<div class="small">No customer found.</div>';
+        }
+        form.querySelector('#cq').oninput = list; list();
+        form.querySelector('#clist').onclick = function (e) { var b = e.target.closest('[data-c]'); if (!b) return; S.customer = S.custs.filter(function (c) { return c.id === b.dataset.c; })[0]; save(); render(); UI.close(); };
+      },
+      onSubmit: async function (form) {
+        var d = UI.formData(form); if (!d.name) throw new Error('Please enter the customer name.');
+        if (S.custs.some(function (c) { return c.name.trim().toLowerCase() === d.name.toLowerCase() && String(c.phone || '') === d.phone; })) throw new Error('This customer already exists. Pick it from the list.');
+        var c = await DB.add('customers', { name: d.name, phone: d.phone, address: '', creditLimit: 0, balance: 0 });
+        S.custs.push(c); S.customer = c; save(); render();
+      } });
+  }
+  // ---------- complete, hold, clear
+  function payments(c) {
+    var t = c.total;
+    if (S.method === 'cash') { var v = S.tender === '' ? t : Number(S.tender); if (!(v + 0.005 >= t)) throw new Error('The cash received is less than the total.'); return { pays: [{ method: 'cash', amount: t }], tendered: v }; }
+    if (S.method === 'card') return { pays: [{ method: 'card', amount: t }], tendered: null };
+    if (S.method === 'credit') return { pays: [{ method: 'credit', amount: t }], tendered: null };
+    var p = ['cash', 'card', 'credit'].map(function (k) { return { method: k, amount: Number(S.split[k]) || 0 }; });
+    if (p.some(function (x) { return x.amount < 0; })) throw new Error('Amounts cannot be negative.');
+    var sum = r2(p.reduce(function (a, x) { return a + x.amount; }, 0));
+    if (Math.abs(sum - t) > 0.005) throw new Error('The split amounts must add up to ' + rs(t) + '.');
+    return { pays: p, tendered: null };
+  }
+  function controlledNeedsDetails(c) {
+    var hasCtrl = c.lines.some(function (x) { return !!x.med.isControlled; });
+    if (!hasCtrl) return false;
+    if (S.rx && S.rx.patientName && S.rx.patientCnic && S.rx.doctorName) return false;
+    if (S.rxDetails && S.rxDetails.patientName && S.rxDetails.patientCnic && S.rxDetails.doctorName) return false;
+    return true;
+  }
+  function askControlledDetails(onDone) {
+    var d = S.rxDetails || {}, r = S.rx || {}, c = S.customer || {};
+    var pName = r.patientName || d.patientName || c.name || '';
+    var pCnic = r.patientCnic || d.patientCnic || '';
+    var pPhone = r.patientPhone || d.patientPhone || c.phone || '';
+    var docName = r.doctorName || d.doctorName || '';
+    var docPmdc = r.doctorPmdc || d.doctorPmdc || '';
+    var rxNo = r.rxNo || d.rxNo || '';
+    UI.modal({
+      title: 'Controlled Drug Register Details',
+      submitText: 'Save & Complete Sale',
+      html: '<p class="small" style="margin-top:0">This bill includes a <b>Controlled / Schedule</b> medicine. Patient CNIC and prescribing doctor details are required for the register.</p>' +
+        '<div class="form-grid">' +
+          '<div class="field"><label>Patient name *</label><input class="input" name="patientName" value="' + esc(pName) + '"></div>' +
+          '<div class="field"><label>Patient CNIC / ID *</label><input class="input" name="patientCnic" value="' + esc(pCnic) + '" placeholder="e.g. 35302-1234567-1"></div>' +
+          '<div class="field"><label>Patient phone</label><input class="input" name="patientPhone" value="' + esc(pPhone) + '"></div>' +
+          '<div class="field"><label>Rx # (if any)</label><input class="input" name="rxNo" value="' + esc(rxNo) + '" placeholder="e.g. RX-5001"></div>' +
+          '<div class="field"><label>Doctor name *</label><input class="input" name="doctorName" value="' + esc(docName) + '" placeholder="e.g. Dr. Tariq Mahmood"></div>' +
+          '<div class="field"><label>Doctor PMDC no.</label><input class="input" name="doctorPmdc" value="' + esc(docPmdc) + '"></div>' +
+        '</div>',
+      onSubmit: async function (form) {
+        var v = UI.formData(form);
+        if (!v.patientName) throw new Error('Patient name is required.');
+        if (!v.patientCnic) throw new Error('Patient CNIC / ID is required.');
+        if (!v.doctorName) throw new Error('Doctor name is required.');
+        S.rxDetails = v;
+        if (S.rx && !S.rx.patientCnic) {
+          S.rx = await DB.update('prescriptions', S.rx.id, { patientCnic: v.patientCnic });
+        }
+        setTimeout(onDone, 0);
+      }
+    });
+  }
+  async function attachRxModal() {
+    var all = (await DB.all('prescriptions')).filter(function (r) {
+      return (r.status === 'pending' || r.status === 'partial') && !Prescriptions.isExpired(r);
+    }).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    UI.modal({
+      title: 'Attach Prescription',
+      html: '<div class="field"><label>Search pending prescriptions</label><input class="input" id="rxq" placeholder="Rx #, patient or doctor" autocomplete="off"></div><div id="rxlist"></div>',
+      extra: [{ text: 'Manage Prescriptions', onClick: function () { location.href = '../prescriptions/prescriptions.html'; } }],
+      onOpen: function (form) {
+        function draw() {
+          var q = form.querySelector('#rxq').value.trim().toLowerCase();
+          var l = all.filter(function (r) { return !q || (r.rxNo + ' ' + r.patientName + ' ' + r.doctorName).toLowerCase().indexOf(q) >= 0; }).slice(0, 10);
+          form.querySelector('#rxlist').innerHTML = l.length ? l.map(function (r) {
+            return '<button type="button" class="list-row" data-rx="' + r.id + '" style="width:100%;background:none;border:0;border-bottom:1px solid var(--bd);text-align:left;cursor:pointer;color:inherit;font:inherit"><div class="grow"><b>' + esc(r.rxNo) + ' - ' + esc(r.patientName) + '</b><small>Dr. ' + esc(r.doctorName) + ' | ' + Utils.dateText(r.rxDate + 'T12:00:00') + '</small></div>' + Prescriptions.statusChip(r.status) + '</button>';
+          }).join('') : '<div class="empty">No pending prescriptions found.</div>';
+        }
+        form.querySelector('#rxq').oninput = draw; draw();
+        form.querySelector('#rxlist').onclick = async function (e) {
+          var b = e.target.closest('[data-rx]'); if (!b) return;
+          UI.close();
+          await loadFromRx(b.dataset.rx, true);
+        };
+      }
+    });
+  }
+  async function loadFromRx(rxId, merge) {
+    try {
+      var prep = await Prescriptions.prepareForPos(rxId);
+      S.rx = prep.rx;
+      if (!merge) S.cart = [];
+      prep.cart.forEach(function (l) {
+        var x = S.cart.filter(function (y) { return y.medicineId === l.medicineId && y.soldAs === l.soldAs; })[0];
+        if (x) x.qty += l.qty; else S.cart.push(l);
+      });
+      if (prep.rx.customerId) S.customer = S.custs.filter(function (c) { return c.id === prep.rx.customerId; })[0] || S.customer;
+      var notes = [];
+      if (prep.skipped.length) notes.push('Not added from ' + prep.rx.rxNo + ': ' + prep.skipped.join(', ') + '.');
+      if (prep.adjusted.length) notes.push('Quantity adjusted to stock: ' + prep.adjusted.join(', ') + '.');
+      if (notes.length) $('resumeNote').innerHTML = '<div class="notice">' + esc(notes.join(' ')) + '</div>';
+      save(); render();
+      UI.toast('Loaded ' + prep.rx.rxNo);
+    } catch (e) { UI.toast(e.message, true); }
+  }
+
+  var busy = false;
+  async function complete() {
+    if (busy) return; var c = calc(), err = $('payErr'); if (err) err.textContent = '';
+    try {
+      if (!c.lines.length) throw new Error('The bill is empty.');
+      if (c.errors.length) throw new Error(c.errors[0]);
+      var p = payments(c);
+      if (controlledNeedsDetails(c)) { askControlledDetails(complete); return; }
+      busy = true;
+      var hasCtrl = c.lines.some(function (x) { return !!x.med.isControlled; });
+      var r = await Billing.completeSale({ cart: S.cart, customerId: S.customer ? S.customer.id : null, discount: { type: S.dtype, value: S.dval }, payments: p.pays, tendered: p.tendered, prescriptionId: S.rx ? S.rx.id : null, rxNo: S.rx ? S.rx.rxNo : (S.rxDetails ? S.rxDetails.rxNo : ''), userId: me.id });
+      var disp = (S.rx || hasCtrl) ? await Prescriptions.recordSaleDispense({ sale: r.sale, saleItems: r.saleItems, medsById: S.byId, batchesById: S.batchesById, prescriptionId: S.rx ? S.rx.id : null, rxDetails: S.rxDetails, userId: me.id }) : null;
+      S.cart = []; S.dval = ''; S.tender = ''; S.split = { cash: '', card: '', credit: '' }; S.customer = null; S.rx = null; S.rxDetails = null; S.method = 'cash'; save(); await reload(); render(); renderResults();
+      UI.modal({ title: 'Sale complete', html: '<p class="big">' + rs(r.sale.total) + '</p><p>Invoice <b>' + esc(r.sale.invoice) + '</b>' + (r.change > 0 ? '<br>Give change: <b>' + rs(r.change) + '</b>' : '') + '</p>' +
+          (disp && disp.controlledLogged ? '<div class="notice">Logged ' + disp.controlledLogged + ' controlled drug entr' + (disp.controlledLogged === 1 ? 'y' : 'ies') + ' in Controlled Drugs Register.</div>' : '') +
+          (r.overLimit ? '<div class="notice">The customer is now above the udhaar limit.</div>' : ''), extra: [{ text: 'Print receipt', cls: '', onClick: function () { Billing.printReceipt(r.sale.id); } }] });
+      $('q').focus();
+    } catch (e) { if (err) err.textContent = e.message; else UI.toast(e.message, true); }
+    busy = false;
+  }
+  function holdForm() {
+    if (!S.cart.length) return UI.toast('The bill is empty.', true);
+    UI.modal({ title: 'Hold this bill', submitText: 'Hold bill', html: '\<div class="field"><label>Note (optional)</label><input class="input" name="note" placeholder="e.g. Customer will come back"></div><p class="small">The discount is not saved with a held bill. Prices are checked again when you resume it.</p>',
+      onSubmit: async function (f) {
+        var h = await Billing.holdBill({ cart: S.cart, customerId: S.customer ? S.customer.id : null, note: UI.formData(f).note, userId: me.id });
+        S.cart = []; S.customer = null; S.dval = ''; save(); render(); UI.toast('Bill held as ' + h.holdNumber);
+      } });
+  }
+  async function clearBill() {
+    if (!S.cart.length && !S.rx) return; if (!(await UI.confirm('Remove everything from this bill?', 'Clear bill'))) return;
+    S.cart = []; S.customer = null; S.rx = null; S.rxDetails = null; S.dval = ''; S.tender = ''; save(); render();
+  }
+
+  // ---------- events
+  document.addEventListener('click', function (e) {
+    var t;
+    if ((t = e.target.closest('[data-add]'))) { addLine(t.dataset.add, t.dataset.as); return; }
+    if ((t = e.target.closest('[data-inc]'))) { var l = S.cart[+t.dataset.inc]; commit(function () { l.qty++; }); return; }
+    if ((t = e.target.closest('[data-dec]'))) { var l2 = S.cart[+t.dataset.dec]; if (l2.qty > 1) commit(function () { l2.qty--; }); return; }
+    if ((t = e.target.closest('[data-del]'))) { S.cart.splice(+t.dataset.del, 1); save(); render(); return; }
+    if ((t = e.target.closest('[data-m]'))) { S.method = t.dataset.m; renderPay(); return; }
+    if (e.target.closest('#done')) complete();
+  });
+  document.addEventListener('change', function (e) {
+    if (rendering) return;
+    var t = e.target.closest('[data-qty]');
+    if (t) { var n = Number(t.value), l = S.cart[+t.dataset.qty]; if (!Number.isInteger(n) || n < 1) { UI.toast('Quantity must be a whole number, 1 or more.', true); render(); return; } if (!commit(function () { l.qty = n; })) render(); }
+  });
+  document.addEventListener('input', function (e) {
+    var t = e.target;
+    if (t.id === 'dval') { S.dval = t.value; save(); updateDiscount(); renderPay(); }
+    else if (t.id === 'dtype') { S.dtype = t.value; save(); renderTotals(); renderPay(); }
+    else if (t.id === 'tender') { S.tender = t.value; var c2 = calc(), v = S.tender === '' ? c2.total : Number(S.tender), ch = r2(v - c2.total); $('change').textContent = rs(Math.abs(ch)); t.closest('.field').nextElementSibling.firstElementChild.textContent = ch < 0 ? 'Short by' : 'Change to give'; }
+    else if (t.dataset && t.dataset.split) { S.split[t.dataset.split] = t.value; var c3 = calc(), sm = r2((Number(S.split.cash) || 0) + (Number(S.split.card) || 0) + (Number(S.split.credit) || 0)); $('left').textContent = rs(r2(c3.total - sm)); }
+  });
+  document.addEventListener('change', function (e) { if (e.target.id === 'dtype') { S.dtype = e.target.value; save(); renderTotals(); renderPay(); } });
+  $('q').oninput = function () { S.q = this.value.trim(); renderResults(); };
+  $('q').onkeydown = function (e) {
+    if (e.key === 'Escape') { this.value = ''; S.q = ''; renderResults(); return; }
+    if (e.key !== 'Enter') return; e.preventDefault();
+    var q = S.q.toLowerCase(); if (!q) return;
+    var exact = S.meds.filter(function (m) { return m.barcode && String(m.barcode).toLowerCase() === q; })[0];
+    var first = exact || S.meds.filter(function (m) { return [m.name, m.generic, m.strength, m.manufacturer, m.barcode].join(' ').toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) { return a.name.localeCompare(b.name); })[0];
+    if (!first) return UI.toast('No medicine found.', true);
+    if (Billing.sellableUnits(S.batches, first.id) <= 0) return UI.toast(first.name + ' is out of stock.', true);
+    addLine(first.id, 'pack'); this.value = ''; S.q = ''; renderResults();
+  };
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'F2') { e.preventDefault(); $('q').focus(); }
+    if (e.key === 'F9') { e.preventDefault(); complete(); }
+  });
+  $('custBtn').onclick = pickCustomer; $('rxBtn').onclick = attachRxModal; $('hold').onclick = holdForm; $('clear').onclick = clearBill;
+  // an unsaved bill is held automatically when the user is logged out (idle or logout button)
+  Auth.beforeLogout(async function () {
+    if (!S.cart.length) return;
+    await Billing.holdBill({ cart: S.cart, customerId: S.customer ? S.customer.id : null, note: 'Held automatically when logging out', userId: me.id }); S.cart = []; sessionStorage.removeItem(KEY);
+  });
+
+  // ---------- start: load data, restore the bill of this tab, or resume a held bill
+  await reload();
+  try { var saved = JSON.parse(sessionStorage.getItem(KEY) || 'null'); if (saved) {
+    S.cart = saved.cart.filter(function (l) { return S.byId[l.medicineId]; }); S.dtype = saved.dtype || 'amount'; S.dval = saved.dval || '';
+    S.customer = saved.customerId ? S.custs.filter(function (c) { return c.id === saved.customerId; })[0] || null : null;
+    if (saved.rxId) S.rx = await DB.get('prescriptions', saved.rxId); } } catch (e) { /* ignore a broken saved bill */ }
+  var params = new URLSearchParams(location.search);
+  var rid = params.get('resume'), rxId = params.get('rx');
+  if (rid) {
+    try {
+      var r = await Billing.resumeBill(rid); history.replaceState(null, '', 'pos.html');
+      r.cart.forEach(function (l) { var x = S.cart.filter(function (y) { return y.medicineId === l.medicineId && y.soldAs === l.soldAs; })[0]; if (x) x.qty += l.qty; else S.cart.push(l); });
+      if (r.customerId) S.customer = S.custs.filter(function (c) { return c.id === r.customerId; })[0] || S.customer;
+      if (r.changedPrices.length) $('resumeNote').innerHTML = '<div class="notice">Prices have changed since this bill was held: ' + esc(r.changedPrices.join(', ')) + '. The new prices are used.</div>';
+      save();
+    } catch (e) { UI.toast(e.message, true); }
+  }
+  if (rxId) {
+    history.replaceState(null, '', 'pos.html');
+    await loadFromRx(rxId, false);
+  }
+  // stock may have changed since the bill was saved: drop what cannot be sold
+  var chk = calc(); if (chk.lines.some(function (x) { return x.error; })) { $('resumeNote').innerHTML += '<div class="notice">Some medicines have less stock now. Please check the red messages in the bill.</div>'; }
+  render(); renderResults(); $('q').focus();
+})();
+</script>
+</body></html>

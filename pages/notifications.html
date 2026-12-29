@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Notifications - Tariq Medical Store</title>
+<link rel="stylesheet" href="../css/variables.css">
+<link rel="stylesheet" href="../css/base.css">
+<link rel="stylesheet" href="../css/layout.css">
+<link rel="stylesheet" href="../css/components.css">
+</head>
+<body data-root="../" data-page="notifications" data-title="Notifications">
+<main id="page-content">
+  <div class="page-head"><div><h1>Notifications</h1><p>Low stock, expiry and credit alerts.</p></div></div>
+  <div class="tabs" id="tabs"></div>
+  <div class="card"><div id="list"></div></div>
+</main>
+<script src="../js/core/storage.js"></script>
+<script src="../js/core/auth.js"></script>
+<script src="../js/core/layout.js"></script>
+<script src="../js/core/utils.js"></script>
+<script src="../js/core/stock.js"></script>
+<script src="../js/core/alerts.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); };
+  try {
+    var a = await Alerts.compute();
+    var groups = {
+      all: a.expired.concat(a.low, a.near, a.credit),
+      stock: a.low,
+      expiry: a.expired.concat(a.near),
+      payments: a.credit
+    };
+    var labels = { all: 'All', stock: 'Stock', expiry: 'Expiry', payments: 'Payments' };
+    var empty = {
+      all: 'No notifications. Everything looks fine.',
+      stock: 'No low stock items.', expiry: 'No expired or near-expiry stock.', payments: 'No customers owe money.'
+    };
+    function show(key) {
+      Array.prototype.forEach.call($('tabs').children, function (b) { b.classList.toggle('on', b.dataset.k === key); });
+      var items = groups[key];
+      $('list').innerHTML = items.length
+        ? items.map(function (x) {
+            return '<div class="list-row"><div class="grow"><b>' + Utils.esc(x.title) + '</b><small>' + Utils.esc(x.detail) + '</small></div><span class="chip ' + x.cls + '">' + Utils.esc(x.chip) + '</span></div>';
+          }).join('')
+        : '<div class="empty">' + empty[key] + '</div>';
+    }
+    Object.keys(labels).forEach(function (k) {
+      var b = document.createElement('button');
+      b.className = 'tab'; b.dataset.k = k; b.textContent = labels[k] + ' (' + groups[k].length + ')';
+      b.onclick = function () { show(k); };
+      $('tabs').appendChild(b);
+    });
+    show('all');
+  } catch (e) {
+    $('list').innerHTML = '<div class="empty">Could not load data: ' + Utils.esc(e.message) + '</div>';
+  }
+})();
+</script>
+</body></html>

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Sales Return - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="sales-return" data-title="Sales Return">
+<main id="page-content">
+  <div class="page-head"><div><h1>Sales Return</h1><p>Take back medicines from a customer and refund the money.</p></div></div>
+  <div class="card">
+    <div class="toolbar"><input class="input" id="inv" placeholder="Invoice number, e.g. INV-1005" autocomplete="off"><button class="btn" id="find">Find invoice</button></div>
+    <div id="findErr" class="sale-err" style="color:var(--danger);font-size:12px"></div>
+    <h2 style="margin-top:10px">Recent invoices</h2>
+    <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Total</th><th>Status</th><th></th></tr></thead><tbody id="recent"></tbody></table></div>
+    <div id="recentEmpty" class="empty"></div>
+  </div>
+  <div id="detail" style="margin-top:12px"></div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/billing.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs;
+  var me = await Auth.current();
+  var S = { sales: [], custs: {}, d: null, groups: [], method: 'cash', restock: true, reason: '' };
+  async function load() {
+    S.sales = (await DB.all('sales')).sort(function (a, b) { return new Date(b.date) - new Date(a.date); });
+    S.custs = {}; (await DB.all('customers')).forEach(function (c) { S.custs[c.id] = c; });
+    var items = await DB.all('saleItems'), ri = await DB.all('returnItems'), rets = await DB.all('returns'), byRet = {};
+    rets.forEach(function (r) { byRet[r.id] = r.saleId; });
+    $('recent').innerHTML = S.sales.slice(0, 15).map(function (s) {
+      var its = items.filter(function (x) { return x.saleId === s.id; }), rr = ri.filter(function (x) { return byRet[x.returnId] === s.id; }), st = Billing.statusOf(its, rr);
+      var c = s.customerId ? S.custs[s.customerId] : null;
+      return '<tr><td><b>' + esc(s.invoice) + '</b></td><td>' + Utils.dateText(s.date) + ' ' + Utils.timeText(s.date) + '</td><td>' + esc(c ? c.name : 'Walk-in') + '</td><td>' + rs(s.total) + '</td>' +
+        '<td>' + (st === 'completed' ? '<span class="chip">Completed</span>' : st === 'partly' ? '<span class="chip soon">Partly returned</span>' : '<span class="chip low">Returned</span>') + '</td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-open="' + s.id + '"' + (st === 'returned' ? ' disabled' : '') + '>Return items</button></td></tr>';
+    }).join('');
+    $('recentEmpty').style.display = S.sales.length ? 'none' : 'block'; $('recentEmpty').textContent = 'There are no sales yet.';
+  }
+  async function openSale(id) {
+    S.d = await Billing.saleDetail(id); if (!S.d) return;
+    var map = {}; S.groups = [];
+    S.d.items.forEach(function (it) {
+      var k = it.medicineId + '|' + it.soldAs + '|' + it.unitPrice;
+      if (!map[k]) { map[k] = { med: S.d.meds[it.medicineId], soldAs: it.soldAs, unitPrice: it.unitPrice, pieces: [], sold: 0, back: 0, left: 0 }; S.groups.push(map[k]); }
+      var rem = Billing.remaining(it, S.d.returnItems), g = map[k]; g.pieces.push(it); g.sold += it.qtyUnits; g.back += rem.returned; g.left += rem.units;
+    });
+    S.method = 'cash'; S.restock = true; S.reason = ''; renderDetail(); $('detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  function looseToo(g) { var m = g.med || {}; return g.soldAs === 'pack' && Stock.unitsPerPack(m) > 1 && m.allowLoose; }
+  function unitsFor(g, i) {   // units typed on row i
+    var p = Number(document.querySelector('[data-p="' + i + '"]').value) || 0, l = document.querySelector('[data-l="' + i + '"]'), lv = l ? Number(l.value) || 0 : 0;
+    return g.soldAs === 'pack' ? p * Stock.unitsPerPack(g.med) + lv : p;
+  }
+  function split(g, units) {   // spread the units over the batches the line was sold from
+    var left = units, out = [];
+    g.pieces.forEach(function (it) { if (left <= 0) return; var rem = Billing.remaining(it, S.d.returnItems).units, t = Math.min(rem, left); if (t > 0) { out.push({ item: it, units: t }); left -= t; } });
+    return { parts: out, over: left };
+  }
+  function renderDetail() {
+    var d = S.d, s = d.sale, cu = d.customer, h = '<div class="card"><h2>' + esc(s.invoice) + '</h2><div class="small">' + Utils.dateText(s.date) + ' ' + Utils.timeText(s.date) + ' | ' + esc(cu ? cu.name : 'Walk-in') + ' | Total ' + rs(s.total) + (s.discount > 0 ? ' (discount ' + rs(s.discount) + ')' : '') + '</div>';
+    h += '<div class="table-wrap"><table><thead><tr><th>Medicine</th><th>Sold</th><th>Already returned</th><th>Can return</th><th>Return now</th><th>Refund</th></tr></thead><tbody>' + S.groups.map(function (g, i) {
+      var m = g.med || {}, upp = Stock.unitsPerPack(m), unit = function (u) { return Billing.qtyText({ med: m, soldAs: g.soldAs, units: u }); };
+      var inp = g.soldAs === 'pack' ? '<input class="input" type="number" min="0" step="1" data-p="' + i + '" placeholder="' + esc(Utils.plural(m.packLabel || 'Pack', 2)) + '" style="width:90px"' + (g.left <= 0 ? ' disabled' : '') + '> ' + (looseToo(g) ? '<input class="input" type="number" min="0" step="1" data-l="' + i + '" placeholder="' + esc(Utils.plural(m.looseLabel || 'Unit', 2)) + '" style="width:90px"' + (g.left <= 0 ? ' disabled' : '') + '>' : '') :
+        '<input class="input" type="number" min="0" step="1" data-p="' + i + '" placeholder="' + esc(Utils.plural(m.looseLabel || 'Unit', 2)) + '" style="width:90px"' + (g.left <= 0 ? ' disabled' : '') + '>';
+      return '<tr><td><b>' + esc(m.name || 'Medicine') + '</b><div class="small">' + rs(g.unitPrice) + ' each</div></td><td>' + esc(unit(g.sold)) + '</td><td>' + (g.back ? esc(unit(g.back)) : '-') + '</td><td>' + (g.left ? esc(Utils.stockText(g.left, m)) : '<span class="chip low">None left</span>') + '</td><td>' + inp + '</td><td data-refund="' + i + '">-</td></tr>';
+    }).join('') + '</tbody></table></div>';
+    h += '<div class="form-grid" style="margin-top:12px"><div class="field full"><label>Refund by</label><div class="tabs">' + [['cash', 'Cash'], ['card', 'Card'], ['udhaar', 'Reduce udhaar']].map(function (t) {
+      var off = t[0] === 'udhaar' && !cu; return '<button type="button" class="tab' + (S.method === t[0] ? ' on' : '') + '" data-method="' + t[0] + '"' + (off ? ' disabled title="This invoice has no customer"' : '') + '>' + t[1] + '</button>'; }).join('') + '</div></div>' +
+      '<div class="field"><label>Reason *</label><input class="input" id="reason" placeholder="e.g. Wrong medicine, damaged" value="' + esc(S.reason) + '"></div>' +
+      '<div class="check"><input type="checkbox" id="restock"' + (S.restock ? ' checked' : '') + '><label for="restock" style="margin:0">Put the medicine back in stock (untick if damaged or expired)</label></div></div>' +
+      '<div class="kv"><span><b>Total refund</b></span><span class="big" id="refundTotal" style="font-size:22px;font-weight:700">' + rs(0) + '</span></div><div id="retErr" style="color:var(--danger);font-size:12px;margin:6px 0"></div>' +
+      '<button class="btn" id="doReturn">Complete return</button></div>';
+    $('detail').innerHTML = h; preview();
+  }
+  function preview() {
+    var total = 0, err = '';
+    S.groups.forEach(function (g, i) {
+      var u = unitsFor(g, i), cell = document.querySelector('[data-refund="' + i + '"]'), a = 0;
+      if (u > 0) { var sp = split(g, u); if (sp.over > 0) err = (g.med ? g.med.name : 'A medicine') + ': you can return at most ' + Utils.stockText(g.left, g.med) + '.'; sp.parts.forEach(function (x) { a += Billing.refundFor(S.d.sale, x.item, S.d.returnItems, x.units).amount; }); }
+      a = Billing.r2(a); total += a; cell.textContent = u > 0 ? rs(a) : '-';
+    });
+    $('refundTotal').textContent = rs(Billing.r2(total)); $('retErr').textContent = err;
+  }
+  async function doReturn() {
+    var lines = [], err = $('retErr'); err.textContent = '';
+    try {
+      S.groups.forEach(function (g, i) {
+        var u = unitsFor(g, i); if (!(u >= 0) || !Number.isInteger(u)) throw new Error('Quantities must be whole numbers.');
+        if (u > 0) { var sp = split(g, u); if (sp.over > 0) throw new Error((g.med ? g.med.name : 'A medicine') + ': you can return at most ' + Utils.stockText(g.left, g.med) + '.'); sp.parts.forEach(function (x) { lines.push({ saleItemId: x.item.id, units: x.units }); }); }
+      });
+      var r = await Billing.completeReturn({ saleId: S.d.sale.id, lines: lines, method: S.method, reason: $('reason').value, restock: $('restock').checked, userId: me.id });
+      UI.modal({ title: 'Return complete', html: '<p class="big" style="font-size:24px;font-weight:700;color:var(--pd)">' + rs(r.amount) + '</p><p>Return <b>' + esc(r.returnNumber) + '</b> for invoice ' + esc(S.d.sale.invoice) + '. Refund by ' + (r.refundMethod === 'udhaar' ? 'reducing udhaar' : esc(r.refundMethod)) + '.</p>' });
+      await load(); await openSale(S.d.sale.id);
+    } catch (e) { err.textContent = e.message; }
+  }
+  document.addEventListener('input', function (e) { if (e.target.dataset && (e.target.dataset.p !== undefined || e.target.dataset.l !== undefined)) preview(); if (e.target.id === 'reason') S.reason = e.target.value; });
+  document.addEventListener('change', function (e) { if (e.target.id === 'restock') S.restock = e.target.checked; });
+  document.addEventListener('click', function (e) {
+    var o = e.target.closest('[data-open]'), m = e.target.closest('[data-method]');
+    if (o) openSale(o.dataset.open); else if (m) { S.method = m.dataset.method; document.querySelectorAll('[data-method]').forEach(function (b) { b.classList.toggle('on', b === m); }); }
+    else if (e.target.id === 'doReturn') doReturn();
+  });
+  async function findInvoice() {
+    var q = $('inv').value.trim().toUpperCase().replace(/\s+/g, ''), err = $('findErr'); err.textContent = '';
+    if (!q) { err.textContent = 'Please type an invoice number.'; return; }
+    if (/^\d+$/.test(q)) q = 'INV-' + q;
+    var s = S.sales.filter(function (x) { return x.invoice.toUpperCase() === q; })[0];
+    if (!s) { err.textContent = 'No invoice with the number ' + q + '.'; return; }
+    await openSale(s.id);
+  }
+  $('find').onclick = findInvoice; $('inv').onkeydown = function (e) { if (e.key === 'Enter') findInvoice(); };
+  await load();
+  var pre = new URLSearchParams(location.search).get('sale'); if (pre) await openSale(pre);
+})();
+</script>
+</body></html>

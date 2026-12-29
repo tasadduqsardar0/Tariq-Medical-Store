@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Purchase Return - Tariq Medical Store</title>
+<style>
+  .pr-line{display:grid;grid-template-columns:minmax(140px,1.2fr) minmax(160px,1.4fr) 72px 72px 92px 85px 28px;gap:6px;align-items:center;margin-bottom:6px}
+  .pr-line .pr-amt{text-align:right;font-weight:600;white-space:nowrap}
+  .pr-line .x{background:none;border:0;font-size:22px;line-height:1;cursor:pointer;color:var(--mu)}
+  .pr-head{font-size:12px;color:var(--mu);font-weight:600;margin-bottom:4px}
+  .pr-lines{grid-column:1/-1;margin-bottom:6px}
+  @media(max-width:780px){.pr-head{display:none}.pr-line{grid-template-columns:1fr 1fr 28px}.pr-line select{grid-column:1/-1}.pr-line .pr-amt{text-align:left}}
+</style>
+</head>
+<body data-root="../../" data-page="purchase-return" data-title="Purchase Return">
+<main id="page-content">
+  <div class="page-head"><div><h1>Purchase Return</h1><p>Return expired, damaged or unwanted stock to a supplier and reduce what you owe them.</p></div><button class="btn" id="add">+ New Return</button></div>
+  <div class="grid">
+    <div class="card kpi"><small>Purchase returns</small><b id="kCount">0</b></div>
+    <div class="card kpi primary"><small>Total returned value</small><b id="kValue">Rs 0</b></div>
+    <div class="card kpi"><small>This month</small><b id="kMonth">Rs 0</b></div>
+  </div>
+  <div class="card">
+    <div class="toolbar"><input class="input" id="q" placeholder="Search by return number, supplier or reason"></div>
+    <div class="table-wrap"><table><thead><tr><th>Return #</th><th>Date</th><th>Supplier</th><th>Reason</th><th>Items</th><th>Total</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/modules/purchasing.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc, rs = Utils.rs, r2 = Purchasing.r2;
+  var me = await Auth.current();
+  var params = new URLSearchParams(location.search);
+  var S = { rets: [], items: [], grns: [], grnItems: [], sups: [], meds: [], batches: [], users: {}, q: '' };
+
+  function sup(id) { return S.sups.filter(function (s) { return s.id === id; })[0]; }
+  function med(id) { return S.meds.filter(function (m) { return m.id === id; })[0]; }
+  function batch(id) { return S.batches.filter(function (b) { return b.id === id; })[0]; }
+  function grn(id) { return S.grns.filter(function (g) { return g.id === id; })[0]; }
+  function supName(id) { var s = sup(id); return s ? s.name : 'Unknown supplier'; }
+  function itemsOf(retId) { return S.items.filter(function (i) { return i.purchaseReturnId === retId; }); }
+
+  async function load() {
+    S.rets = (await DB.all('purchaseReturns')).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    S.items = await DB.all('purchaseReturnItems');
+    S.grns = (await DB.all('goodsReceived')).sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+    S.grnItems = await DB.all('goodsReceivedItems');
+    S.sups = (await DB.all('suppliers')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.meds = (await DB.all('medicines')).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    S.batches = await DB.all('batches');
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    render();
+  }
+
+  function render() {
+    var q = S.q.toLowerCase(), ym = Utils.today().slice(0, 7);
+    var totalVal = 0, monthVal = 0;
+    S.rets.forEach(function (r) {
+      var v = Number(r.total) || 0; totalVal += v;
+      if ((r.returnDate || '').slice(0, 7) === ym) monthVal += v;
+    });
+    $('kCount').textContent = S.rets.length;
+    $('kValue').textContent = rs(r2(totalVal));
+    $('kMonth').textContent = rs(r2(monthVal));
+
+    var list = S.rets.filter(function (r) {
+      var text = [r.returnNo, supName(r.supplierId), r.reason || ''].join(' ').toLowerCase();
+      return !q || text.indexOf(q) >= 0;
+    });
+    $('rows').innerHTML = list.map(function (r) {
+      return '<tr><td><b>' + esc(r.returnNo) + '</b></td><td>' + esc(Utils.dateText(r.returnDate + 'T12:00:00')) + '</td><td>' + esc(supName(r.supplierId)) + '</td>' +
+        '<td>' + esc(r.reason || '-') + '</td><td>' + itemsOf(r.id).length + '</td><td><b>' + rs(r.total) + '</b></td>' +
+        '<td class="actions"><button class="btn btn-outline btn-sm" data-view="' + r.id + '">View</button></td></tr>';
+    }).join('');
+    $('empty').style.display = list.length ? 'none' : 'block';
+    $('empty').textContent = S.rets.length ? 'No purchase returns match your search.' : 'No purchase returns yet. Click "+ New Return" to return stock to a supplier.';
+  }
+
+  function liveBatchesFor(medId) {
+    return S.batches.filter(function (b) { return b.medicineId === medId && Math.floor(Number(b.qty) || 0) > 0; })
+      .sort(function (a, b) {
+        var x = Utils.parseExpiry(a.expiry), y = Utils.parseExpiry(b.expiry);
+        return (x ? x.getTime() : 9e15) - (y ? y.getTime() : 9e15);
+      });
+  }
+
+  function batchOptsHtml(medId, selBatchId) {
+    var m = med(medId);
+    if (!m) return '<option value="">Select medicine first</option>';
+    var list = liveBatchesFor(medId);
+    if (!list.length) return '<option value="">No stock left</option>';
+    return '<option value="">Select batch</option>' + list.map(function (b) {
+      var d = Utils.daysUntil(b.expiry), tag = d !== null && d < 0 ? ' [EXPIRED]' : '';
+      return '<option value="' + b.id + '"' + (b.id === selBatchId ? ' selected' : '') + '>' +
+        esc((b.batchNo || 'No batch no.') + ' | Exp ' + Utils.expiryText(b.expiry) + tag + ' | ' + Utils.stockText(b.qty, m)) + '</option>';
+    }).join('');
+  }
+
+  function lineHtml(it) {
+    var inStockMeds = S.meds.filter(function (m) { return liveBatchesFor(m.id).length > 0; });
+    var medOpts = '<option value="">Select medicine</option>' + inStockMeds.map(function (m) {
+      return '<option value="' + m.id + '"' + (it && it.medicineId === m.id ? ' selected' : '') + '>' + esc(m.name + (m.manufacturer ? ' (' + m.manufacturer + ')' : '')) + '</option>';
+    }).join('');
+    var bOpts = it && it.medicineId ? batchOptsHtml(it.medicineId, it.batchId) : '<option value="">Select medicine first</option>';
+    return '<div class="pr-line">' +
+      '<select class="input" data-f="med" aria-label="Medicine">' + medOpts + '</select>' +
+      '<select class="input" data-f="batch" aria-label="Batch">' + bOpts + '</select>' +
+      '<input class="input" data-f="packs" type="number" min="0" step="1" placeholder="Packs" aria-label="Packs" value="' + (it && it.packs !== undefined ? it.packs : '') + '">' +
+      '<input class="input" data-f="loose" type="number" min="0" step="1" placeholder="Loose" aria-label="Loose units" value="' + (it && it.loose !== undefined ? it.loose : '') + '">' +
+      '<input class="input" data-f="cost" type="number" min="0" step="0.01" placeholder="Cost/pack" aria-label="Cost per pack" value="' + (it && it.unitCost !== undefined ? it.unitCost : '') + '">' +
+      '<span class="pr-amt">Rs 0</span><button type="button" class="x" data-f="rm" aria-label="Remove row">&times;</button></div>';
+  }
+
+  function needFirst(title, text, btn, href) {
+    UI.modal({ title: title, html: '<p>' + esc(text) + '</p>', extra: [{ text: btn, cls: 'go', onClick: function () { location.href = href; } }] });
+  }
+
+  function openForm(preGrnId) {
+    if (!S.sups.length) return needFirst('Add a supplier first', 'Before recording a purchase return you need at least one supplier.', 'Go to Suppliers', 'suppliers.html');
+    var hasStock = S.batches.some(function (b) { return Math.floor(Number(b.qty) || 0) > 0; });
+    if (!hasStock) return UI.toast('There is no stock in any batch to return right now.', true);
+
+    var preGrn = preGrnId ? grn(preGrnId) : null;
+    var supOpts = '<option value="">Select a supplier</option>' + S.sups.map(function (s) {
+      return '<option value="' + s.id + '"' + (preGrn && preGrn.supplierId === s.id ? ' selected' : '') + '>' + esc(s.name + (s.company ? ' - ' + s.company : '')) + '</option>';
+    }).join('');
+
+    UI.modal({
+      title: 'New Purchase Return', submitText: 'Complete Return',
+      html: '<div class="form-grid">' +
+        '<div class="field"><label>Supplier *</label><select class="input" name="supplierId">' + supOpts + '</select></div>' +
+        '<div class="field"><label>GRN reference (optional)</label><select class="input" name="grnId"><option value="">None (pick any batch in stock)</option></select></div>' +
+        '<div class="field"><label>Return date *</label><input class="input" type="date" name="returnDate" value="' + Utils.today() + '"></div>' +
+        '<div class="field"><label>Reason *</label><input class="input" name="reason" maxlength="120" placeholder="e.g. Expired, near expiry, damaged"></div>' +
+        '<div class="field full"><label>Note</label><input class="input" name="note" maxlength="200"></div>' +
+        '<h3>Batches to return</h3>' +
+        '<div class="pr-lines"><div class="pr-line pr-head"><span>Medicine</span><span>Batch</span><span>Packs</span><span>Loose</span><span>Cost/pack *</span><span style="text-align:right">Amount</span><span></span></div><div data-lines></div></div>' +
+        '<div class="full"><button type="button" class="btn btn-outline btn-sm" data-addrow>+ Add another batch</button></div>' +
+        '<div class="full" style="text-align:right;margin:10px 0"><b>Total credit: <span data-total>Rs 0</span></b></div></div>',
+      onOpen: function (f) {
+        f.closest('.modal').style.maxWidth = '960px';
+        var box = f.querySelector('[data-lines]'), supSel = f.elements['supplierId'], grnSel = f.elements['grnId'];
+
+        function syncGrns(selGrnId) {
+          var sid = supSel.value;
+          var list = S.grns.filter(function (g) { return !sid || g.supplierId === sid; });
+          grnSel.innerHTML = '<option value="">None (pick any batch in stock)</option>' + list.map(function (g) {
+            return '<option value="' + g.id + '"' + (g.id === selGrnId ? ' selected' : '') + '>' + esc(g.grnNo + ' (' + Utils.dateText(g.receivedOn + 'T12:00:00') + ')') + '</option>';
+          }).join('');
+        }
+        function syncRowLoose(row) {
+          var m = med(row.querySelector('[data-f=med]').value), looseIn = row.querySelector('[data-f=loose]');
+          var allow = m && Stock.unitsPerPack(m) > 1 && m.allowLoose;
+          looseIn.disabled = !allow;
+          if (!allow) looseIn.value = '';
+        }
+        function recalc() {
+          var total = 0;
+          Array.prototype.forEach.call(box.querySelectorAll('.pr-line'), function (row) {
+            var m = med(row.querySelector('[data-f=med]').value);
+            var packs = Number(row.querySelector('[data-f=packs]').value) || 0;
+            var loose = Number(row.querySelector('[data-f=loose]').value) || 0;
+            var cost = Number(row.querySelector('[data-f=cost]').value) || 0;
+            var upp = m ? Stock.unitsPerPack(m) : 1;
+            var units = packs * upp + loose;
+            var t = m ? r2(cost / upp * units) : 0;
+            row.querySelector('.pr-amt').textContent = rs(t);
+            total += t;
+          });
+          f.querySelector('[data-total]').textContent = rs(r2(total));
+        }
+        function addRow(it) {
+          box.insertAdjacentHTML('beforeend', lineHtml(it));
+          syncRowLoose(box.lastElementChild);
+        }
+        function loadFromGrn(grnId) {
+          var g = grn(grnId); if (!g) return;
+          if (supSel.value !== g.supplierId) { supSel.value = g.supplierId; syncGrns(grnId); }
+          var git = S.grnItems.filter(function (i) { return i.grnId === grnId; });
+          box.innerHTML = '';
+          var added = 0;
+          git.forEach(function (i) {
+            var b = batch(i.batchId);
+            if (!b || Math.floor(Number(b.qty) || 0) <= 0) return;
+            addRow({ medicineId: i.medicineId, batchId: i.batchId, packs: '', loose: '', unitCost: i.unitCost });
+            added++;
+          });
+          if (!added) { UI.toast('All stock from ' + g.grnNo + ' is already 0.', true); addRow(); }
+          recalc();
+        }
+
+        supSel.onchange = function () { syncGrns(''); };
+        grnSel.onchange = function () { if (grnSel.value) loadFromGrn(grnSel.value); };
+        box.oninput = recalc;
+        box.onchange = function (e) {
+          var row = e.target.closest('.pr-line'); if (!row) return;
+          if (e.target.dataset.f === 'med') {
+            row.querySelector('[data-f=batch]').innerHTML = batchOptsHtml(e.target.value, '');
+            syncRowLoose(row);
+            var bSel = row.querySelector('[data-f=batch]'), b = batch(bSel.value);
+            if (b && b.purchasePrice != null) row.querySelector('[data-f=cost]').value = b.purchasePrice;
+          } else if (e.target.dataset.f === 'batch') {
+            var b2 = batch(e.target.value);
+            if (b2 && b2.purchasePrice != null) row.querySelector('[data-f=cost]').value = b2.purchasePrice;
+          }
+          recalc();
+        };
+        box.onclick = function (e) {
+          if (e.target.dataset.f !== 'rm') return;
+          e.target.closest('.pr-line').remove();
+          if (!box.children.length) addRow();
+          recalc();
+        };
+        f.querySelector('[data-addrow]').onclick = function () { addRow(); box.lastElementChild.querySelector('select').focus(); };
+
+        syncGrns(preGrn ? preGrn.id : '');
+        if (preGrn) loadFromGrn(preGrn.id);
+        else { addRow(); recalc(); }
+      },
+      onSubmit: async function (f) {
+        var d = UI.formData(f), items = [];
+        function whole(v, label) { var n = v === '' ? 0 : Number(v); if (!Number.isInteger(n) || n < 0) throw new Error(label + ' must be a whole number (0 or more).'); return n; }
+        Array.prototype.forEach.call(f.querySelectorAll('[data-lines] .pr-line'), function (row) {
+          var mid = row.querySelector('[data-f=med]').value;
+          var bid = row.querySelector('[data-f=batch]').value;
+          var pStr = row.querySelector('[data-f=packs]').value.trim();
+          var lStr = row.querySelector('[data-f=loose]').value.trim();
+          var cStr = row.querySelector('[data-f=cost]').value.trim();
+          if (!mid && !bid && !pStr && !lStr && !cStr) return;
+          if (!mid || !bid) throw new Error('Please select a medicine and batch in every row (or remove the empty row).');
+          var m = med(mid), upp = Stock.unitsPerPack(m);
+          var packs = whole(pStr, 'Packs'), loose = whole(lStr, 'Loose units');
+          if (loose > 0 && !(upp > 1 && m.allowLoose)) throw new Error(m.name + ' cannot be returned in loose units.');
+          var units = packs * upp + loose;
+          if (units < 1) throw new Error('Please enter the quantity to return for ' + m.name + '.');
+          items.push({ medicineId: mid, batchId: bid, qtyUnits: units, unitCost: cStr });
+        });
+        var ret = await Purchasing.completeReturn({
+          supplierId: d.supplierId, grnId: d.grnId || null, returnDate: d.returnDate,
+          reason: d.reason, note: d.note, userId: me.id, items: items
+        });
+        UI.toast('Purchase return saved: ' + ret.returnNo);
+        await load();
+      }
+    });
+  }
+
+  function view(r) {
+    var its = itemsOf(r.id), g = r.grnId ? grn(r.grnId) : null;
+    function kv(a, v) { return '<div class="kv"><span>' + a + '</span><span>' + v + '</span></div>'; }
+    var h = kv('Supplier', esc(supName(r.supplierId))) +
+      kv('Return date', esc(Utils.dateText(r.returnDate + 'T12:00:00'))) +
+      (g ? kv('GRN reference', esc(g.grnNo)) : '') +
+      kv('Reason', esc(r.reason || '-')) +
+      kv('Recorded by', esc(S.users[r.userId] || '-')) +
+      (r.note ? kv('Note', esc(r.note)) : '') +
+      '<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Medicine</th><th>Batch</th><th>Quantity</th><th>Cost/pack</th><th>Amount</th></tr></thead><tbody>' +
+      its.map(function (i) {
+        var m = med(i.medicineId), b = batch(i.batchId);
+        return '<tr><td><b>' + esc(m ? m.name : 'Unknown medicine') + '</b></td><td>' + esc(b ? (b.batchNo || '-') : '-') + '</td>' +
+          '<td>' + esc(Utils.stockText(i.qtyUnits, m)) + '</td><td>' + rs(i.unitCost) + '</td><td>' + rs(i.lineTotal) + '</td></tr>';
+      }).join('') + '</tbody></table></div><div style="text-align:right;margin-top:8px"><b>Total credit: ' + rs(r.total) + '</b></div>';
+    UI.modal({
+      title: r.returnNo, html: h,
+      extra: [{ text: 'Print', onClick: function () { printReturn(r, its, g); } }]
+    });
+    var m = document.querySelector('.modal'); if (m) m.style.maxWidth = '760px';
+  }
+
+  function printReturn(r, its, g) {
+    var n = 0;
+    var rowsHtml = its.map(function (i) {
+      var m = med(i.medicineId), b = batch(i.batchId);
+      return '<tr><td>' + (++n) + '</td><td>' + esc(m ? m.name : 'Unknown medicine') + '</td><td>' + esc(b ? (b.batchNo || '-') : '-') + '</td>' +
+        '<td>' + esc(Utils.stockText(i.qtyUnits, m)) + '</td><td class="r">' + rs(i.unitCost) + '</td><td class="r">' + rs(i.lineTotal) + '</td></tr>';
+    }).join('');
+    Purchasing.printDoc(r.returnNo, '<h2>Purchase Return ' + esc(r.returnNo) + '</h2>' +
+      '<p><b>Supplier:</b> ' + esc(supName(r.supplierId)) + '</p>' +
+      '<p><b>Date:</b> ' + esc(Utils.dateText(r.returnDate + 'T12:00:00')) + '</p>' +
+      (g ? '<p><b>GRN Reference:</b> ' + esc(g.grnNo) + '</p>' : '') +
+      '<p><b>Reason:</b> ' + esc(r.reason || '-') + '</p>' +
+      (r.note ? '<p><b>Note:</b> ' + esc(r.note) + '</p>' : '') +
+      '<table><thead><tr><th>#</th><th>Medicine</th><th>Batch</th><th>Quantity</th><th class="r">Cost/pack</th><th class="r">Amount</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
+      '<p class="r" style="margin-top:10px"><b>Total Credit: ' + rs(r.total) + '</b></p>');
+  }
+
+  $('add').onclick = function () { openForm(''); };
+  $('q').oninput = function () { S.q = this.value.trim(); render(); };
+  $('rows').onclick = function (e) {
+    var btn = e.target.closest('[data-view]'); if (!btn) return;
+    var r = S.rets.filter(function (x) { return x.id === btn.dataset.view; })[0];
+    if (r) view(r);
+  };
+
+  await load();
+  var preGrn = params.get('grn');
+  if (preGrn) openForm(preGrn);
+})();
+</script>
+</body></html>

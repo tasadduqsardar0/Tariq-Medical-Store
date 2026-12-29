@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<link rel="stylesheet" href="../../css/print.css">
+<title>Expiry - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="expiry" data-title="Expiry">
+<main id="page-content">
+  <div class="print-head" id="ph"></div>
+  <div class="page-head"><div><h1>Expiry</h1><p id="sub">Near-expiry and expired stock.</p></div>
+    <div class="no-print"><button class="btn btn-outline" id="print">Print list</button> <button class="btn btn-danger" id="disposeAll" style="display:none">Dispose all expired</button></div></div>
+  <div class="card">
+    <div class="tabs" id="tabs"></div>
+    <div id="summary" class="small" style="margin-bottom:8px"></div>
+    <div class="table-wrap"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+    <div id="empty" class="empty"></div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/stock.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); }, esc = Utils.esc;
+  var me = await Auth.current();
+  var S = { near: 30, tab: 'near', rows: [], adj: [], meds: {}, batches: {}, users: {} };
+  async function load() {
+    S.near = Number(await DB.getSetting('nearExpiryDays', 30)) || 30;
+    var meds = await DB.all('medicines'), batches = await DB.all('batches');
+    S.meds = {}; meds.forEach(function (m) { S.meds[m.id] = m; });
+    S.batches = {}; batches.forEach(function (b) { S.batches[b.id] = b; });
+    S.rows = Stock.analyze(meds, batches, S.near).rows;
+    S.adj = (await DB.all('stockAdjustments')).filter(function (a) { return a.adjustmentType === 'disposal'; }).sort(function (a, b) { return new Date(b.createdAt) - new Date(a.createdAt); });
+    S.users = {}; (await DB.all('users')).forEach(function (u) { S.users[u.id] = u.name; });
+    $('ph').innerHTML = '<h1>Tariq Medical Store - Expiry List</h1><p>Main Bazaar, Hujra Shah Muqeem</p><p>' + Utils.dateText(new Date()) + '</p>';
+    render();
+  }
+  function money(v) { return v === null ? '-' : Utils.rs(v); }
+  function cost(r) { return Stock.costOf(r.batch, r.med, r.qty); }
+  function total(list, fn) { var t = 0, known = 0; list.forEach(function (x) { var c = fn(x); if (c !== null) { t += c; known++; } }); return t; }
+  function render() {
+    var near = S.rows.filter(function (r) { return r.near; }).sort(function (a, b) { return a.days - b.days; });
+    var exp = S.rows.filter(function (r) { return r.expired; }).sort(function (a, b) { return a.days - b.days; });
+    $('tabs').innerHTML = [['near', 'Near expiry', near.length], ['expired', 'Expired', exp.length], ['disposed', 'Disposed', S.adj.length]].map(function (t) {
+      return '<button type="button" class="tab' + (S.tab === t[0] ? ' on' : '') + '" data-t="' + t[0] + '">' + t[1] + ' (' + t[2] + ')</button>';
+    }).join('');
+    $('disposeAll').style.display = (S.tab === 'expired' && exp.length) ? '' : 'none';
+    var head = '', html = '', list, msg;
+    if (S.tab === 'near') {
+      list = near; msg = 'No stock is expiring within ' + S.near + ' days.';
+      $('summary').textContent = list.length ? list.length + ' batch(es) expiring within ' + S.near + ' days. Value at cost: ' + Utils.rs(total(list, cost)) + '.' : '';
+      head = '<tr><th>Medicine</th><th>Batch</th><th>Expiry</th><th>Time left</th><th>Quantity</th><th>Value at cost</th><th class="actions"></th></tr>';
+      html = list.map(function (r) {
+        return '<tr><td><b>' + esc(r.med ? r.med.name : 'Unknown medicine') + '</b></td><td>' + esc(r.batch.batchNo || '-') + '</td><td>' + esc(Utils.expiryText(r.batch.expiry)) + '</td>' +
+          '<td><span class="chip soon">' + (r.days === 0 ? 'Expires today' : r.days + ' day' + (r.days === 1 ? '' : 's')) + '</span></td><td>' + esc(Utils.stockText(r.qty, r.med)) + '</td><td>' + money(cost(r)) + '</td>' +
+          '<td class="actions"><a class="btn btn-outline btn-sm disabled" title="Available after Purchasing is built (Step 11)">Return to supplier</a></td></tr>';
+      }).join('');
+    } else if (S.tab === 'expired') {
+      list = exp; msg = 'No expired stock. Everything on the shelf is within date.';
+      $('summary').textContent = list.length ? list.length + ' expired batch(es). Total loss at cost: ' + Utils.rs(total(list, cost)) + '. Expired stock is not counted as sellable.' : '';
+      head = '<tr><th>Medicine</th><th>Batch</th><th>Expiry</th><th>Expired</th><th>Quantity</th><th>Loss at cost</th><th class="actions"></th></tr>';
+      html = list.map(function (r) {
+        return '<tr><td><b>' + esc(r.med ? r.med.name : 'Unknown medicine') + '</b></td><td>' + esc(r.batch.batchNo || '-') + '</td><td>' + esc(Utils.expiryText(r.batch.expiry)) + '</td>' +
+          '<td><span class="chip expired">' + Math.abs(r.days) + ' day' + (Math.abs(r.days) === 1 ? '' : 's') + ' ago</span></td><td>' + esc(Utils.stockText(r.qty, r.med)) + '</td><td>' + money(cost(r)) + '</td>' +
+          '<td class="actions"><button class="btn btn-danger btn-sm" data-dispose="' + r.batch.id + '">Dispose</button></td></tr>';
+      }).join('');
+    } else {
+      list = S.adj; msg = 'Nothing has been disposed yet.';
+      var loss = 0; list.forEach(function (a) { var b = S.batches[a.batchId], c = Stock.costOf(b, S.meds[a.medicineId], Math.abs(a.qtyChangeUnits)); if (c !== null) loss += c; });
+      $('summary').textContent = list.length ? list.length + ' disposal(s). Total loss at cost: ' + Utils.rs(loss) + '.' : '';
+      head = '<tr><th>Date</th><th>Medicine</th><th>Batch</th><th>Quantity disposed</th><th>Loss at cost</th><th>Reason</th><th>By</th></tr>';
+      html = list.map(function (a) {
+        var m = S.meds[a.medicineId], b = S.batches[a.batchId], c = Stock.costOf(b, m, Math.abs(a.qtyChangeUnits));
+        return '<tr><td>' + Utils.dateText(a.createdAt) + '</td><td><b>' + esc(m ? m.name : 'Unknown medicine') + '</b></td><td>' + esc(b ? (b.batchNo || '-') : '-') + '</td>' +
+          '<td>' + esc(Utils.stockText(Math.abs(a.qtyChangeUnits), m)) + '</td><td>' + money(c) + '</td><td>' + esc(a.reason || '') + '</td><td>' + esc(S.users[a.userId] || '-') + '</td></tr>';
+      }).join('');
+    }
+    $('head').innerHTML = head; $('rows').innerHTML = html;
+    $('empty').style.display = list.length ? 'none' : 'block'; $('empty').textContent = msg;
+  }
+  function disposeModal(title, text, ids) {
+    UI.modal({ title: title, submitText: 'Dispose', danger: true,
+      html: '<p data-t></p><div class="field"><label>Reason</label><input class="input" name="reason" value="Expired"></div>',
+      onOpen: function (f) { f.querySelector('[data-t]').textContent = text; },
+      onSubmit: async function (f) {
+        var reason = UI.formData(f).reason || 'Expired', n = 0;
+        for (var i = 0; i < ids.length; i++) {
+          var b = await DB.get('batches', ids[i]);
+          if (b && Math.floor(Number(b.qty) || 0) > 0) { await Stock.adjust({ batch: b, newQty: 0, type: 'disposal', reason: reason, userId: me.id }); n++; }
+        }
+        UI.toast(n + ' batch(es) disposed'); await load();
+      } });
+  }
+  $('tabs').onclick = function (e) { var b = e.target.closest('[data-t]'); if (b) { S.tab = b.dataset.t; render(); } };
+  $('rows').onclick = function (e) {
+    var b = e.target.closest('[data-dispose]'); if (!b) return;
+    var r = S.rows.filter(function (x) { return x.batch.id === b.dataset.dispose; })[0]; if (!r) return;
+    disposeModal('Dispose expired stock', 'Dispose ' + Utils.stockText(r.qty, r.med) + ' of ' + (r.med ? r.med.name : 'this medicine') + ' (batch ' + (r.batch.batchNo || '-') + '). The batch will be set to 0 and the loss recorded.', [r.batch.id]);
+  };
+  $('disposeAll').onclick = function () {
+    var exp = S.rows.filter(function (r) { return r.expired; });
+    if (!exp.length) return;
+    disposeModal('Dispose all expired stock', 'Dispose ' + exp.length + ' expired batch(es). Total loss at cost: ' + Utils.rs(total(exp, cost)) + '. Each batch will be set to 0.', exp.map(function (r) { return r.batch.id; }));
+  };
+  $('print').onclick = function () { window.print(); };
+  await load();
+})();
+</script>
+</body></html>

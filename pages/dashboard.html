@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dashboard - Tariq Medical Store</title>
+<link rel="stylesheet" href="../css/variables.css">
+<link rel="stylesheet" href="../css/base.css">
+<link rel="stylesheet" href="../css/layout.css">
+<link rel="stylesheet" href="../css/components.css">
+</head>
+<body data-root="../" data-page="dashboard" data-title="Dashboard">
+<main id="page-content">
+  <div class="page-head">
+    <div><h1>Dashboard</h1><p>Today's summary of Tariq Medical Store.</p></div>
+    <a class="btn" id="newSale" href="billing/pos.html">+ New Sale</a>
+  </div>
+  <div class="grid">
+    <div class="card kpi primary"><small>Today's sales</small><b id="kSales">Rs 0</b></div>
+    <div class="card kpi" data-owner-only><small>Today's profit</small><b id="kProfit">Rs 0</b></div>
+    <div class="card kpi"><small>Low stock items</small><b id="kLow">0</b></div>
+    <div class="card kpi"><small id="kNearLabel">Near expiry</small><b id="kNear">0</b><small id="kExpired"></small></div>
+  </div>
+  <div class="two">
+    <div class="card"><h2>Stock alerts</h2><div id="alerts"></div></div>
+    <div class="card"><h2>Recent sales</h2><div id="recent"></div></div>
+  </div>
+</main>
+<script src="../js/core/storage.js"></script>
+<script src="../js/core/auth.js"></script>
+<script src="../js/core/layout.js"></script>
+<script src="../js/core/utils.js"></script>
+<script src="../js/core/stock.js"></script>
+<script src="../js/core/alerts.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); };
+  try {
+    var today = Utils.today();
+    var sales = (await DB.all('sales')), returns = (await DB.all('returns'));
+    var ts = sales.filter(function (s) { return Utils.dateKey(s.date) === today; });
+    var tr = returns.filter(function (r) { return Utils.dateKey(r.date) === today; });
+    $('kSales').textContent = Utils.rs(Utils.sum(ts, 'total') - Utils.sum(tr, 'amount'));
+    if ($('kProfit')) $('kProfit').textContent = Utils.rs(Utils.sum(ts, 'profit') - Utils.sum(tr, 'profit'));
+
+    var a = await Alerts.compute();
+    $('kLow').textContent = a.low.length;
+    $('kNear').textContent = a.near.length;
+    $('kNearLabel').textContent = 'Near expiry (within ' + a.nearDays + ' days)';
+    $('kExpired').textContent = a.expired.length ? a.expired.length + ' already expired' : '';
+
+    var list = a.expired.concat(a.low, a.near), top = list.slice(0, 5);
+    $('alerts').innerHTML = top.length
+      ? top.map(function (x) {
+          return '<div class="list-row"><div class="grow"><b>' + Utils.esc(x.title) + '</b><small>' + Utils.esc(x.detail) + '</small></div><span class="chip ' + x.cls + '">' + Utils.esc(x.chip) + '</span></div>';
+        }).join('') + (list.length > 5 ? '<a class="link-more" href="notifications.html">View all ' + list.length + ' alerts</a>' : '<a class="link-more" href="notifications.html">Open notifications</a>')
+      : '<div class="empty">No alerts yet. Add medicines in Inventory to see low stock and expiry alerts here.</div>';
+
+    var recent = sales.slice().sort(function (x, y) { return new Date(y.date) - new Date(x.date); }).slice(0, 5);
+    $('recent').innerHTML = recent.length
+      ? recent.map(function (s) {
+          return '<div class="list-row"><div class="grow"><b>' + Utils.esc(s.invoice || 'Sale') + '</b><small>' + Utils.dateText(s.date) + ', ' + Utils.timeText(s.date) + '</small></div><b>' + Utils.rs(s.total) + '</b></div>';
+        }).join('')
+      : '<div class="empty">No sales yet.</div>';
+  } catch (e) {
+    $('alerts').innerHTML = '<div class="empty">Could not load data: ' + Utils.esc(e.message) + '</div>';
+  }
+})();
+</script>
+</body></html>

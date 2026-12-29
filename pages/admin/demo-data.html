@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="../../css/variables.css">
+<link rel="stylesheet" href="../../css/base.css">
+<link rel="stylesheet" href="../../css/layout.css">
+<link rel="stylesheet" href="../../css/components.css">
+<title>Demo Data - Tariq Medical Store</title>
+</head>
+<body data-root="../../" data-page="demo-data" data-title="Demo Data">
+<main id="page-content">
+  <div class="page-head"><div><h1>Demo Data</h1><p>Sample data for testing. Owner only.</p></div><div id="actions"></div></div>
+  <div id="modeNote"></div>
+  <div class="two">
+    <div class="card"><h2>What is loaded</h2><div id="status"></div></div>
+    <div class="card"><h2>Before giving the system to the client</h2>
+      <p>Choose one:</p>
+      <p><b>1.</b> Click <b>Remove demo data</b>. Only the demo records (and anything made from them, such as test sales of demo medicines) are removed. Your own data stays, and invoice numbers start again from INV-1001.</p>
+      <p><b>2.</b> Or open <code>js/core/config.js</code> and change <code>DEMO_MODE: true</code> to <code>DEMO_MODE: false</code>. Then the client's system always starts empty, and this page disappears from the menu.</p>
+      <p class="small">After removing, the demo data does not come back by itself. Use the Load button to bring it back.</p>
+    </div>
+  </div>
+</main>
+<script src="../../js/core/storage.js"></script>
+<script src="../../js/core/auth.js"></script>
+<script src="../../js/core/layout.js"></script>
+<script src="../../js/core/utils.js"></script>
+<script src="../../js/core/ui.js"></script>
+<script src="../../js/core/config.js"></script>
+<script src="../../js/core/demo.js"></script>
+<script>
+(async function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var NAMES = { categories: 'Categories', medicines: 'Medicines', batches: 'Batches', customers: 'Customers', sales: 'Sales', saleItems: 'Sale items',
+    salePayments: 'Sale payments', returns: 'Sale returns', returnItems: 'Return items', heldBills: 'Held bills', heldBillItems: 'Held bill items',
+    prescriptions: 'Prescriptions', prescriptionItems: 'Prescription items', controlledDrugLogs: 'Controlled drug logs',
+    customerLedger: 'Customer ledger entries', stockMovements: 'Stock ledger rows', stockAdjustments: 'Stock adjustments' };
+  async function render() {
+    var loaded = await Demo.isLoaded(), c = await Demo.counts();
+    $('modeNote').innerHTML = '<div class="notice">Demo mode is <b>' + (APP_CONFIG.DEMO_MODE ? 'ON' : 'OFF') + '</b> (js/core/config.js). ' +
+      (APP_CONFIG.DEMO_MODE ? 'Demo data loads automatically after the first login.' : 'Demo data will not load by itself.') + '</div>';
+    $('status').innerHTML = '<p>Demo data is <b>' + (loaded ? 'loaded' : 'not loaded') + '</b>.</p>' +
+      '<div class="table-wrap"><table><thead><tr><th>Data</th><th>Demo records</th></tr></thead><tbody>' +
+      Object.keys(NAMES).map(function (k) { return '<tr><td>' + NAMES[k] + '</td><td>' + c[k] + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    $('actions').innerHTML = loaded ? '<button class="btn btn-danger" id="rm">Remove demo data</button>' : '<button class="btn" id="ld">Load demo data</button>';
+    if ($('rm')) $('rm').onclick = remove; if ($('ld')) $('ld').onclick = load;
+  }
+  async function load() {
+    try { var r = await Demo.seed(); UI.toast(r.skipped ? 'Demo data is already loaded' : 'Demo data loaded'); } catch (e) { UI.toast(e.message, true); }
+    await render();
+  }
+  async function remove() {
+    if (!(await UI.confirm('Remove all demo data? This also removes anything created from it, such as test sales of demo medicines. Your own medicines, customers and sales stay.', 'Remove demo data'))) return;
+    try { var n = await Demo.remove(), t = 0; Object.keys(n).forEach(function (k) { t += n[k]; }); UI.toast(t + ' demo records removed'); } catch (e) { UI.toast(e.message, true); }
+    await render();
+  }
+  await render();
+})();
+</script>
+</body></html>
